@@ -3,6 +3,7 @@
  * Tenant DB’ye önceden kopyalanmaz; yalnızca Meta’ya submit + sync ile WhatsAppMetaSablon oluşur.
  */
 import type { BildirimKuralTuru } from '@prisma/client'
+import type { MesajParaBirimi } from './mesajParaBirimi.js'
 import type { TemplateVars } from './templates.js'
 
 /** Uygulama değişkeni → Meta named parameter (lowercase + underscore). */
@@ -19,19 +20,27 @@ export const APP_VAR_TO_META_PARAM: Record<keyof TemplateVars, string> = {
   randevuSaati: 'randevu_saati'
 }
 
-export type TemplateLibraryKey =
+export type TahsilatTemplateFamilyKey =
   | 'TAHSILAT_VADE_ONCESI'
   | 'TAHSILAT_VADE_GUNU'
   | 'TAHSILAT_GECIKMIS'
   | 'TAHSILAT_KISMI_ODEME'
   | 'TAHSILAT_GENEL_HATIRLATMA'
   | 'TAHSILAT_ODEME_ALINDI'
+
+export type TemplateLibraryKey =
+  | TahsilatTemplateFamilyKey
+  | `${TahsilatTemplateFamilyKey}_${'USD' | 'EUR'}`
   | 'RANDEVU_HATIRLATMA'
 
 export type TemplateLibraryGroup = 'TAHSILAT' | 'RANDEVU'
 
 export type TemplateLibraryEntry = {
   libraryKey: TemplateLibraryKey
+  /** Aynı mesajın para birimi sürümlerini birleştiren anahtar (TL sürümünün libraryKey’i). */
+  familyKey: TemplateLibraryKey
+  /** Şablon metnindeki sabit tutar para birimi; null = tutar içermez (randevu). */
+  paraBirimi: MesajParaBirimi | null
   displayName: string
   shortDescription: string
   suggestedUse: string
@@ -74,26 +83,66 @@ const SAMPLE: Required<TemplateVars> = {
   randevuSaati: '15:00'
 }
 
-function entry(
-  partial: Omit<TemplateLibraryEntry, 'bodyMetaText' | 'category' | 'language' | 'parameterFormat' | 'exampleValues' | 'templateGroup'> & {
-    exampleValues?: Partial<Record<keyof TemplateVars, string>>
-    templateGroup?: TemplateLibraryGroup
-  }
-): TemplateLibraryEntry {
+/** Meta inceleme örnekleri: döviz şablonlarında tutar, gönderimdeki biçimle aynı (fmtMesajTutar). */
+const DOVIZ_ORNEK_TUTAR: Record<'USD' | 'EUR', Pick<TemplateVars, 'taksitTutari' | 'odenenTutar' | 'kalanTutar'>> = {
+  USD: { taksitTutari: '$1.500,00', odenenTutar: '$500,00', kalanTutar: '$1.000,00' },
+  EUR: { taksitTutari: '€1.500,00', odenenTutar: '€500,00', kalanTutar: '€1.000,00' }
+}
+
+type EntryInput = Omit<
+  TemplateLibraryEntry,
+  'bodyMetaText' | 'category' | 'language' | 'parameterFormat' | 'exampleValues' | 'templateGroup' | 'familyKey' | 'paraBirimi'
+> & {
+  exampleValues?: Partial<Record<keyof TemplateVars, string>>
+  templateGroup?: TemplateLibraryGroup
+  familyKey?: TemplateLibraryKey
+  paraBirimi?: MesajParaBirimi | null
+}
+
+function entry(partial: EntryInput): TemplateLibraryEntry {
+  const templateGroup = partial.templateGroup ?? 'TAHSILAT'
   return {
     category: 'UTILITY',
     language: 'tr',
     parameterFormat: 'positional',
-    templateGroup: partial.templateGroup ?? 'TAHSILAT',
+    ...partial,
+    templateGroup,
+    familyKey: partial.familyKey ?? partial.libraryKey,
+    paraBirimi: partial.paraBirimi !== undefined ? partial.paraBirimi : templateGroup === 'TAHSILAT' ? 'TRY' : null,
     bodyMetaText: metaBodyFromApp(partial.bodyAppText, partial.variables),
     exampleValues: Object.fromEntries(
       partial.variables.map((v) => [v, partial.exampleValues?.[v] ?? SAMPLE[v]])
-    ) as Partial<Record<keyof TemplateVars, string>>,
-    ...partial
+    ) as Partial<Record<keyof TemplateVars, string>>
   }
 }
 
-export const TEMPLATE_LIBRARY: readonly TemplateLibraryEntry[] = [
+const DOVIZ_ADI: Record<'USD' | 'EUR', string> = { USD: 'ABD Doları', EUR: 'Euro' }
+
+/**
+ * TL şablonunun döviz kopyası: aynı değişkenler ve sıra, "TL" yerine tutarın yanında para birimi adı.
+ * Tutar değişkeni gönderimde sembollü gelir ("$1.000,00"); metin "(ABD Doları)" ile netleştirir.
+ */
+function dovizKopyasi(
+  base: TemplateLibraryEntry,
+  pb: 'USD' | 'EUR',
+  bodyAppText: string
+): TemplateLibraryEntry {
+  return entry({
+    libraryKey: `${base.libraryKey as TahsilatTemplateFamilyKey}_${pb}`,
+    familyKey: base.libraryKey,
+    paraBirimi: pb,
+    displayName: `${base.displayName} (${pb})`,
+    shortDescription: `${base.shortDescription} ${DOVIZ_ADI[pb]} taksitler için.`,
+    suggestedUse: `${base.suggestedUse} — yalnızca ${pb} taksitler`,
+    metaTemplateName: base.metaTemplateName.replace(/_v1$/, `_${pb.toLowerCase()}_v1`),
+    bodyAppText,
+    variables: base.variables,
+    exampleValues: DOVIZ_ORNEK_TUTAR[pb],
+    suggestedKuralTuru: base.suggestedKuralTuru
+  })
+}
+
+const TL_TAHSILAT: readonly TemplateLibraryEntry[] = [
   entry({
     libraryKey: 'TAHSILAT_VADE_ONCESI',
     displayName: 'Vadeden Önce Hatırlatma',
@@ -159,7 +208,37 @@ export const TEMPLATE_LIBRARY: readonly TemplateLibraryEntry[] = [
       'Sayın {muvekkilAdi}, {odenenTutar} TL tutarındaki ödemeniz alınmıştır. {dosyaBilgisi} için kalan tutar {kalanTutar} TL’dir. Bilginize sunarız. Bu mesaj {buroAdi} tarafından gönderilmiştir.',
     variables: ['muvekkilAdi', 'odenenTutar', 'dosyaBilgisi', 'kalanTutar', 'buroAdi'],
     suggestedKuralTuru: null
-  }),
+  })
+]
+
+const tl = (key: TahsilatTemplateFamilyKey): TemplateLibraryEntry =>
+  TL_TAHSILAT.find((e) => e.libraryKey === key)!
+
+/** Değişken adları ve sırası TL sürümüyle aynıdır; yalnız tutarın para birimi ifadesi değişir. */
+const DOVIZ_METINLERI: Record<TahsilatTemplateFamilyKey, (adi: string) => string> = {
+  TAHSILAT_VADE_ONCESI: (adi) =>
+    `Sayın {muvekkilAdi}, {dosyaBilgisi} kapsamındaki {vadeTarihi} vadeli taksidinizden {kalanTutar} (${adi}) kalan tutar bulunmaktadır. Bilginize sunarız. Bu mesaj {buroAdi} tarafından gönderilmiştir.`,
+  TAHSILAT_VADE_GUNU: (adi) =>
+    `Sayın {muvekkilAdi}, {dosyaBilgisi} kapsamındaki taksidinizin vade tarihi bugündür. Kalan tutar: {kalanTutar} (${adi}). Bilginize sunarız. Bu mesaj {buroAdi} tarafından gönderilmiştir.`,
+  TAHSILAT_GECIKMIS: (adi) =>
+    `Sayın {muvekkilAdi}, {dosyaBilgisi} kapsamındaki {vadeTarihi} vadeli taksidiniz için {kalanTutar} (${adi}) kalan tutar bulunmaktadır. Ödeme {gecikmeGunu} gündür vadesini geçmiştir. Bilginize sunarız. Bu mesaj {buroAdi} tarafından gönderilmiştir.`,
+  TAHSILAT_KISMI_ODEME: (adi) =>
+    `Sayın {muvekkilAdi}, ödemeniz alınmıştır. {dosyaBilgisi} kapsamındaki taksidinizden kalan tutar: {kalanTutar} (${adi}). Bilginize sunarız. Bu mesaj {buroAdi} tarafından gönderilmiştir.`,
+  TAHSILAT_GENEL_HATIRLATMA: (adi) =>
+    `Sayın {muvekkilAdi}, {dosyaBilgisi} kapsamındaki taksidinizden {kalanTutar} (${adi}) kalan tutar bulunmaktadır. Vade tarihi {vadeTarihi}’dir. Bilginize sunarız. Bu mesaj {buroAdi} tarafından gönderilmiştir.`,
+  TAHSILAT_ODEME_ALINDI: (adi) =>
+    `Sayın {muvekkilAdi}, {odenenTutar} (${adi}) tutarındaki ödemeniz alınmıştır. {dosyaBilgisi} için kalan tutar: {kalanTutar} (${adi}). Bilginize sunarız. Bu mesaj {buroAdi} tarafından gönderilmiştir.`
+}
+
+const DOVIZ_TAHSILAT: readonly TemplateLibraryEntry[] = (['USD', 'EUR'] as const).flatMap((pb) =>
+  (Object.keys(DOVIZ_METINLERI) as TahsilatTemplateFamilyKey[]).map((key) =>
+    dovizKopyasi(tl(key), pb, DOVIZ_METINLERI[key](DOVIZ_ADI[pb]))
+  )
+)
+
+export const TEMPLATE_LIBRARY: readonly TemplateLibraryEntry[] = [
+  ...TL_TAHSILAT,
+  ...DOVIZ_TAHSILAT,
   entry({
     libraryKey: 'RANDEVU_HATIRLATMA',
     displayName: 'Randevu Hatırlatma',
@@ -185,8 +264,16 @@ export function getLibraryEntryByMetaName(metaName: string): TemplateLibraryEntr
 export function suggestedLibraryKeyForKural(
   kuralTuru: BildirimKuralTuru
 ): TemplateLibraryKey | null {
-  const hit = TEMPLATE_LIBRARY.find((e) => e.suggestedKuralTuru === kuralTuru)
+  const hit = TEMPLATE_LIBRARY.find((e) => e.suggestedKuralTuru === kuralTuru && e.paraBirimi === 'TRY')
   return hit?.libraryKey ?? null
+}
+
+/** Aynı ailenin istenen para birimli sürümü (ör. TAHSILAT_VADE_GUNU + USD → TAHSILAT_VADE_GUNU_USD). */
+export function getLibraryCurrencyVariant(
+  base: TemplateLibraryEntry,
+  paraBirimi: MesajParaBirimi
+): TemplateLibraryEntry | undefined {
+  return TEMPLATE_LIBRARY.find((e) => e.familyKey === base.familyKey && e.paraBirimi === paraBirimi)
 }
 
 /** Kullanıcı dostu Meta durum etiketi (teknik enum gösterme). */

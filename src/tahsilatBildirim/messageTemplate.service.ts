@@ -1,5 +1,7 @@
 import { BildirimKanali, BildirimKuralTuru } from '@prisma/client'
 import { prisma } from '../lib/prisma.js'
+import { AppError } from '../middleware/errorHandler.js'
+import { fmtMesajTutar, mesajParaBirimiHatasi, type MesajParaBirimi } from './mesajParaBirimi.js'
 import { DEFAULT_TEMPLATES, renderTemplate, type TemplateVars } from './templates.js'
 import { ymdTr } from './time.js'
 
@@ -14,12 +16,10 @@ export type BuildMessageInput = {
   taksitTutari: number
   odenenTutar: number
   kalanTutar: number
+  /** Taksitin kayıtlı para birimi (VekaletTaksiti.paraBirimi); bilinmiyorsa mesaj üretilmez. */
+  paraBirimi: unknown
   /** Override şablon metni (kullanıcı düzenlemesi öncesi varsayılan için null). */
   sablonMetni?: string | null
-}
-
-function fmtMoney(n: number): string {
-  return (Math.round(n * 100) / 100).toFixed(2)
 }
 
 function fmtVadeTr(vade: Date | string): string {
@@ -42,14 +42,17 @@ function gecikmeGunu(vade: Date | string, kuralTuru: BildirimKuralTuru): string 
   return String(Math.max(1, days))
 }
 
-export function buildTemplateVars(input: BuildMessageInput & { kuralTuru: BildirimKuralTuru }): TemplateVars {
+export function buildTemplateVars(
+  input: BuildMessageInput & { kuralTuru: BildirimKuralTuru },
+  paraBirimi: MesajParaBirimi
+): TemplateVars {
   return {
     muvekkilAdi: input.muvekkilAdi,
     buroAdi: input.buroAdi,
     dosyaBilgisi: dosyaBilgisi(input.dosyaBaslik, input.dosyaNo),
-    taksitTutari: fmtMoney(input.taksitTutari),
-    odenenTutar: fmtMoney(input.odenenTutar),
-    kalanTutar: fmtMoney(input.kalanTutar),
+    taksitTutari: fmtMesajTutar(input.taksitTutari, paraBirimi),
+    odenenTutar: fmtMesajTutar(input.odenenTutar, paraBirimi),
+    kalanTutar: fmtMesajTutar(input.kalanTutar, paraBirimi),
     vadeTarihi: fmtVadeTr(input.vadeTarihi),
     gecikmeGunu: gecikmeGunu(input.vadeTarihi, input.kuralTuru)
   }
@@ -73,7 +76,12 @@ export async function buildBildirimMesaji(
     })
     metin = row?.metin ?? DEFAULT_TEMPLATES[kuralTuru]
   }
-  const rendered = renderTemplate(metin, buildTemplateVars({ ...input, kuralTuru }))
+  const pbHata = mesajParaBirimiHatasi(metin, input.paraBirimi)
+  if (pbHata) throw new AppError(422, pbHata.mesaj, pbHata.kod)
+  const rendered = renderTemplate(
+    metin,
+    buildTemplateVars({ ...input, kuralTuru }, input.paraBirimi as MesajParaBirimi)
+  )
   if (!rendered.ok) return { ok: false, missing: rendered.missing, kuralTuru }
   return { ok: true, text: rendered.text, kuralTuru }
 }

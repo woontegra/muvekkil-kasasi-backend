@@ -21,9 +21,11 @@ import { getRequestMeta } from '../auth/requestMeta.js'
 import { prisma } from '../lib/prisma.js'
 import { AppError } from '../middleware/errorHandler.js'
 import { isWhatsAppBaglantiConnected } from './connection.public.js'
+import { fmtMesajTutar, mesajParaBirimiHatasi, resolveMesajParaBirimi } from './mesajParaBirimi.js'
 import { maskPhone, normalizeTurkiyePhone } from './phone.js'
 import { isWhatsAppCloudApiAllowed } from './providers/whatsappProvider.js'
 import { DEFAULT_TEMPLATES, renderTemplate, type TemplateVars } from './templates.js'
+import { selectParaBirimiSablonu } from './sablonParaBirimiSecimi.js'
 import { getLibraryEntry, getLibraryEntryByMetaName } from './templateLibrary.catalog.js'
 import { buildSendBodyComponentsFromVars } from './templateLibrary.components.js'
 import { ymdTr } from './time.js'
@@ -31,10 +33,6 @@ import { processDueJobs } from './worker.service.js'
 
 function sumOdeme(tutarlar: { tutar: { toString: () => string } }[]): number {
   return tutarlar.reduce((s, o) => s + Number(o.tutar), 0)
-}
-
-function fmtMoney(n: number): string {
-  return (Math.round(n * 100) / 100).toFixed(2)
 }
 
 function fmtVadeTr(ymd: string): string {
@@ -91,13 +89,18 @@ function buildVars(taksit: Awaited<ReturnType<typeof loadTaksitForTenant>>, kura
   const dosyaBilgisi = taksit.dosya.dosyaNo
     ? `${taksit.dosya.konuBasligi} (${taksit.dosya.dosyaNo})`
     : taksit.dosya.konuBasligi
+  const pb = resolveMesajParaBirimi(taksit.paraBirimi)
+  if (!pb) {
+    const hata = mesajParaBirimiHatasi('', taksit.paraBirimi)!
+    throw new AppError(422, hata.mesaj, hata.kod)
+  }
   return {
     muvekkilAdi: taksit.muvekkil.gorunenAd,
     buroAdi: taksit.tenant.buroAdi,
     dosyaBilgisi,
-    taksitTutari: fmtMoney(taksitTutari),
-    odenenTutar: fmtMoney(odenen),
-    kalanTutar: fmtMoney(kalan),
+    taksitTutari: fmtMesajTutar(taksitTutari, pb),
+    odenenTutar: fmtMesajTutar(odenen, pb),
+    kalanTutar: fmtMesajTutar(kalan, pb),
     vadeTarihi: fmtVadeTr(vadeYmd),
     gecikmeGunu: String(gecikme || (kuralTuru === BildirimKuralTuru.VADE_SONRASI ? 1 : 0))
   }
@@ -195,15 +198,36 @@ export async function previewKuralTest(
   const templateText = localSablon?.metin ?? DEFAULT_TEMPLATES[kural.kuralTuru]
   const rendered = renderTemplate(templateText, vars)
 
-  const meta = kural.metaSablon
+  const atanan = kural.metaSablon
   const libraryKey =
-    meta?.libraryKey ||
-    (meta ? getLibraryEntryByMetaName(meta.metaName)?.libraryKey : null) ||
+    atanan?.libraryKey ||
+    (atanan ? getLibraryEntryByMetaName(atanan.metaName)?.libraryKey : null) ||
     kural.libraryKey ||
     null
-  const entry = libraryKey ? getLibraryEntry(libraryKey) : null
+  let meta: { id: string; metaName: string; language: string; statusNormalized: string; libraryKey: string | null } | null =
+    atanan
+  let entry = libraryKey ? getLibraryEntry(libraryKey) : null
+  let pbHata: { kod: string; mesaj: string } | null = null
+  const pb = resolveMesajParaBirimi(taksit.paraBirimi)
+  if (atanan && entry && pb) {
+    const baglanti = await prisma.whatsAppBaglanti.findUnique({ where: { tenantId }, select: { wabaId: true } })
+    const secim = await selectParaBirimiSablonu({
+      tenantId,
+      metaSablon: atanan,
+      entry,
+      paraBirimi: pb,
+      wabaId: baglanti?.wabaId
+    })
+    if (secim.ok) {
+      meta = secim.metaSablon
+      entry = secim.entry
+    } else {
+      pbHata = { kod: secim.kod, mesaj: secim.mesaj }
+    }
+  }
+  pbHata = pbHata ?? (entry ? mesajParaBirimiHatasi(entry.bodyAppText, taksit.paraBirimi) : null)
   const components =
-    meta && meta.statusNormalized === 'ONAYLANDI' && entry
+    meta && meta.statusNormalized === 'ONAYLANDI' && entry && !pbHata
       ? buildSendBodyComponentsFromVars(entry, vars)
       : null
 
@@ -234,7 +258,12 @@ export async function previewKuralTest(
       Boolean(meta && meta.statusNormalized === 'ONAYLANDI' && entry && components && components.ok),
     templateEksik:
       components && !components.ok ? components.missing : !meta ? ['metaSablon'] : !entry ? ['libraryKey'] : [],
+    paraBirimiHatasi: pbHata,
     notlar: [
+      ...(pbHata ? [pbHata.mesaj] : []),
+      ...(meta && atanan && meta.id !== atanan.id
+        ? [`${pb} taksit için kurala atanan şablon yerine aynı mesajın ${pb} sürümü (${meta.metaName}) kullanılacak.`]
+        : []),
       timingBypassNote(kural.kuralTuru),
       'Gerçek onaylı Meta şablonu (bu kurala atanmış) ve worker gönderim yolu kullanılır.',
       'Mesaj, girdiğiniz test telefonuna gider; müvekkil telefonu kullanılmaz.'

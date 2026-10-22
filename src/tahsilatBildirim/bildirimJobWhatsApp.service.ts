@@ -46,7 +46,8 @@ async function renderMessageForJob(job: JobWithRelations, overrideText?: string)
     vadeTarihi: job.taksit.vadeTarihi,
     taksitTutari: Number(job.taksit.tutar),
     odenenTutar: odenen,
-    kalanTutar: kalan
+    kalanTutar: kalan,
+    paraBirimi: job.taksit.paraBirimi
   })
   if (!built.ok) {
     throw new AppError(422, `Şablon değişkenleri eksik: ${built.missing.join(', ')}`, 'INVALID_TEMPLATE')
@@ -318,7 +319,8 @@ export async function renderTaksitMessageForManual(
     vadeTarihi: taksit.vadeTarihi,
     taksitTutari: Number(taksit.tutar),
     odenenTutar: odenen,
-    kalanTutar: kalan
+    kalanTutar: kalan,
+    paraBirimi: taksit.paraBirimi
   })
   if (!built.ok) {
     throw new AppError(422, `Şablon değişkenleri eksik: ${built.missing.join(', ')}`, 'INVALID_TEMPLATE')

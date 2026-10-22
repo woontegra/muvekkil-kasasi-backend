@@ -17,9 +17,12 @@ import {
   normalizeMetaTemplateStatus,
   type MetaTemplateRow
 } from './meta/embeddedSignup.js'
+import { parseCustomTemplateSnapshot } from './customTemplate.service.js'
+import { ozelSablonUygulamaMetni, paraBirimiUyumu, type ParaBirimiUyumu } from './sablonParaBirimiSecimi.js'
 import {
   TEMPLATE_LIBRARY,
   getLibraryEntry,
+  getLibraryEntryByMetaName,
   libraryStatusLabel,
   suggestedLibraryKeyForKural,
   type TemplateLibraryKey
@@ -140,6 +143,8 @@ export async function listTemplateLibraryForTenant(tenantId: string): Promise<{
     const ui = libraryStatusLabel(row?.statusNormalized ?? null)
     return {
       libraryKey: entry.libraryKey,
+      familyKey: entry.familyKey,
+      paraBirimi: entry.paraBirimi,
       displayName: entry.displayName,
       shortDescription: entry.shortDescription,
       suggestedUse: entry.suggestedUse,
@@ -488,7 +493,22 @@ export async function listApprovedTemplatesForAutomation(
         entry.variables.includes(v as keyof import('./templates.js').TemplateVars)
       )
     })
-    .map((r) => ({ ...serializeMetaRow(r), usageArea: parseCustomUsageArea(r.componentsSnapshot) }))
+    .map((r) => ({
+      ...serializeMetaRow(r),
+      usageArea: parseCustomUsageArea(r.componentsSnapshot),
+      paraBirimiUyumu: metaRowParaBirimiUyumu(r)
+    }))
+}
+
+function metaRowParaBirimiUyumu(row: {
+  libraryKey: string | null
+  metaName: string
+  componentsSnapshot: Prisma.JsonValue | null
+}): ParaBirimiUyumu | null {
+  const entry = row.libraryKey ? getLibraryEntry(row.libraryKey) : getLibraryEntryByMetaName(row.metaName)
+  if (entry) return paraBirimiUyumu(entry.bodyAppText)
+  const custom = parseCustomTemplateSnapshot(row.componentsSnapshot)
+  return custom ? paraBirimiUyumu(ozelSablonUygulamaMetni(custom)) : null
 }
 
 export async function assignApprovedTemplateToKural(input: {

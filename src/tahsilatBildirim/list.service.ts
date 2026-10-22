@@ -25,6 +25,7 @@ function serializeJob(row: {
   iptalNedeni: string | null
   atlamaNedeni: string | null
   hataOzeti: string | null
+  sonProviderHataKodu?: string | null
   denemeSayisi: number
   sonDenemeAt: Date | null
   smsParcaSayisi?: number | null
@@ -35,7 +36,7 @@ function serializeJob(row: {
   updatedAt: Date
   muvekkil?: { gorunenAd: string }
   dosya?: { konuBasligi: string; dosyaNo: string | null }
-  taksit?: { taksitNo: number; vadeTarihi: Date }
+  taksit?: { taksitNo: number; vadeTarihi: Date; paraBirimi?: string | null }
 }): Record<string, unknown> {
   return {
     id: row.id,
@@ -53,6 +54,8 @@ function serializeJob(row: {
     planlananAt: row.planlananAt.toISOString(),
     planYmd: ymdTr(row.planlananAt),
     kalanTutarSnapshot: row.kalanTutarSnapshot.toFixed(2),
+    /** kalanTutarSnapshot taksit (alacak) para birimindedir; bilinmiyorsa null. */
+    paraBirimi: row.taksit?.paraBirimi ?? null,
     durum: row.durum,
     iptalNedeni: row.iptalNedeni,
     atlamaNedeni: row.atlamaNedeni,
@@ -65,6 +68,7 @@ function serializeJob(row: {
           ? 'WhatsApp açıldı'
           : null),
     hataOzeti: row.hataOzeti,
+    sonProviderHataKodu: row.sonProviderHataKodu ?? null,
     denemeSayisi: row.denemeSayisi,
     sonDenemeAt: row.sonDenemeAt?.toISOString() ?? null,
     smsParcaSayisi: row.smsParcaSayisi ?? null,
@@ -231,7 +235,7 @@ export async function listBildirimIsleri(
       include: {
         muvekkil: { select: { gorunenAd: true } },
         dosya: { select: { konuBasligi: true, dosyaNo: true } },
-        taksit: { select: { taksitNo: true, vadeTarihi: true } }
+        taksit: { select: { taksitNo: true, vadeTarihi: true, paraBirimi: true } }
       },
       orderBy: [{ planlananAt: 'desc' }, { createdAt: 'desc' }],
       skip,

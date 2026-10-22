@@ -38,7 +38,8 @@ export async function previewManualWhatsApp(tenantId: string, taksitId: string):
     vadeTarihi: taksit.vadeTarihi,
     taksitTutari: Number(taksit.tutar),
     odenenTutar: odenen,
-    kalanTutar: kalan
+    kalanTutar: kalan,
+    paraBirimi: taksit.paraBirimi
   })
   if (!built.ok) {
     throw new AppError(422, `Şablon değişkenleri eksik: ${built.missing.join(', ')}`, 'INVALID_TEMPLATE')

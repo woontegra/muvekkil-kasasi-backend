@@ -28,7 +28,7 @@ function assert(cond: unknown, msg: string): void {
 }
 
 function main() {
-  assert(TEMPLATE_LIBRARY.length === 7, 'catalog has 7 templates')
+  assert(TEMPLATE_LIBRARY.length === 19, 'catalog has 19 templates (6 TL + 12 USD/EUR + randevu)')
   assert(
     TEMPLATE_LIBRARY.every((e) => e.category === 'UTILITY' && e.language === 'tr'),
     'utility tr'
@@ -106,9 +106,9 @@ function main() {
   assert(ATLAMA_TEMPLATE_DEGISKEN_EKSIK === 'TEMPLATE_DEGISKEN_EKSIK', 'var missing code')
 
   const names = new Set(TEMPLATE_LIBRARY.map((e) => e.metaTemplateName))
-  assert(names.size === 7, 'unique meta names')
+  assert(names.size === TEMPLATE_LIBRARY.length, 'unique meta names')
   const keys = new Set(TEMPLATE_LIBRARY.map((e) => e.libraryKey))
-  assert(keys.size === 7, 'unique library keys')
+  assert(keys.size === TEMPLATE_LIBRARY.length, 'unique library keys')
 
   console.log(
     JSON.stringify({

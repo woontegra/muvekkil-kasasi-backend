@@ -8,6 +8,7 @@ import { AppError } from '../middleware/errorHandler.js'
 import { isWhatsAppBaglantiConnected } from './connection.public.js'
 import { createWabaMessageTemplate, fetchWabaMessageTemplates, hasValidMetaTemplateId, normalizeMetaTemplateStatus } from './meta/embeddedSignup.js'
 import { formatSafeMetaCreateErrorMessage } from './meta/graphClient.js'
+import { ozelSablonUygulamaMetni, paraBirimiUyumu } from './sablonParaBirimiSecimi.js'
 import { getLibraryEntry } from './templateLibrary.catalog.js'
 import { buildMetaCreateComponentsFromPositionalBody } from './templateLibrary.components.js'
 
@@ -190,6 +191,7 @@ function serializeCustomTemplate(row: {
     bodyText: snapshot?.bodyText ?? '',
     footerText: snapshot?.footerText ?? null,
     variables: snapshot?.variables ?? [],
+    paraBirimiUyumu: snapshot ? paraBirimiUyumu(ozelSablonUygulamaMetni(snapshot)) : null,
     isEditable: isDraft,
     isDeletable: isDraft,
     canSubmitToMeta: isDraft

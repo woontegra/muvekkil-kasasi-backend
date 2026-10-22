@@ -18,7 +18,9 @@ import { loadEffectiveTaksitRules } from './bildirimPlan.service.js'
 import { maskPhone, normalizeTurkiyePhone } from './phone.js'
 import { isWhatsAppCloudApiAllowed, resolveWhatsAppProvider } from './providers/whatsappProvider.js'
 import { isWhatsAppBaglantiConnected } from './connection.public.js'
+import { fmtMesajTutar, mesajParaBirimiHatasi, resolveMesajParaBirimi } from './mesajParaBirimi.js'
 import { DEFAULT_TEMPLATES, renderTemplate, type TemplateVars } from './templates.js'
+import { selectParaBirimiSablonu } from './sablonParaBirimiSecimi.js'
 import { getLibraryEntry, getLibraryEntryByMetaName } from './templateLibrary.catalog.js'
 import { buildSendBodyComponentsFromVars } from './templateLibrary.components.js'
 import { ymdTr } from './time.js'
@@ -32,8 +34,24 @@ function sumOdeme(tutarlar: { tutar: { toString: () => string } }[]): number {
   return tutarlar.reduce((s, o) => s + Number(o.tutar), 0)
 }
 
-function fmtMoney(n: number): string {
-  return (Math.round(n * 100) / 100).toFixed(2)
+/** Para birimi uyuşmazlığında gönderim yapılmaz, kredi düşülmez; iş nedeniyle ATLANDI olur. */
+async function skipParaBirimi(
+  id: string,
+  hata: { kod: string; mesaj: string },
+  telefonMaskeli?: string
+): Promise<void> {
+  await prisma.tahsilatBildirimIsi.update({
+    where: { id },
+    data: {
+      durum: BildirimIsDurumu.ATLANDI,
+      atlamaNedeni: hata.mesaj,
+      sonProviderHataKodu: hata.kod,
+      hataOzeti: null,
+      ...(telefonMaskeli ? { telefonMaskeli } : {}),
+      lockedAt: null,
+      lockedBy: null
+    }
+  })
 }
 
 function fmtVadeTr(ymd: string): string {
@@ -391,18 +409,26 @@ export async function processDueJobs(
       ? `${job.dosya.konuBasligi} (${job.dosya.dosyaNo})`
       : job.dosya.konuBasligi
 
+    const templateText = sablon?.metin ?? DEFAULT_TEMPLATES[job.kuralTuru]
+    const paraBirimi = resolveMesajParaBirimi(job.taksit.paraBirimi)
+    const textPbHata = mesajParaBirimiHatasi(templateText, job.taksit.paraBirimi)
+    if (!paraBirimi || (options.simulateOnly && textPbHata)) {
+      result.atlananSablon += 1
+      await skipParaBirimi(id, textPbHata!)
+      continue
+    }
+
     const vars: TemplateVars = {
       muvekkilAdi: job.muvekkil.gorunenAd,
       buroAdi: job.tenant.buroAdi,
       dosyaBilgisi,
-      taksitTutari: fmtMoney(taksitTutari),
-      odenenTutar: fmtMoney(odenen),
-      kalanTutar: fmtMoney(kalan),
+      taksitTutari: fmtMesajTutar(taksitTutari, paraBirimi),
+      odenenTutar: fmtMesajTutar(odenen, paraBirimi),
+      kalanTutar: fmtMesajTutar(kalan, paraBirimi),
       vadeTarihi: fmtVadeTr(vadeYmd),
       gecikmeGunu: String(gecikme || (job.kuralTuru === BildirimKuralTuru.VADE_SONRASI ? 1 : 0))
     }
 
-    const templateText = sablon?.metin ?? DEFAULT_TEMPLATES[job.kuralTuru]
     const rendered = renderTemplate(templateText, vars)
     if (!rendered.ok) {
       result.atlananSablon += 1
@@ -510,7 +536,24 @@ export async function processDueJobs(
         (metaSablon ? getLibraryEntryByMetaName(metaSablon.metaName)?.libraryKey : null) ||
         fallbackLibraryKey ||
         null
-      const entry = libraryKey ? getLibraryEntry(libraryKey) : null
+      let entry = libraryKey ? getLibraryEntry(libraryKey) : null
+
+      if (metaSablon && entry) {
+        const secim = await selectParaBirimiSablonu({
+          tenantId: job.tenantId,
+          metaSablon,
+          entry,
+          paraBirimi,
+          wabaId: baglanti?.wabaId
+        })
+        if (!secim.ok) {
+          result.atlananSablon += 1
+          await skipParaBirimi(id, secim, maskPhone(phoneE164))
+          continue
+        }
+        metaSablon = secim.metaSablon
+        entry = secim.entry
+      }
 
       if (
         !metaSablon ||
@@ -536,6 +579,13 @@ export async function processDueJobs(
             lockedBy: null
           }
         })
+        continue
+      }
+
+      const cloudPbHata = mesajParaBirimiHatasi(entry.bodyAppText, paraBirimi)
+      if (cloudPbHata) {
+        result.atlananSablon += 1
+        await skipParaBirimi(id, cloudPbHata, maskPhone(phoneE164))
         continue
       }
 
