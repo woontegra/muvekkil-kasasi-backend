@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS "whatsapp_coexistence_sync" (
   CONSTRAINT "whatsapp_coexistence_sync_pkey" PRIMARY KEY ("id")
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS "whatsapp_coexistence_sync_baglanti_id_onboarding_key_sync_type_key"
+CREATE UNIQUE INDEX IF NOT EXISTS "whatsapp_coexistence_sync_baglanti_id_onboarding_key_sync_t_key"
   ON "whatsapp_coexistence_sync"("baglanti_id", "onboarding_key", "sync_type");
 
 CREATE INDEX IF NOT EXISTS "whatsapp_coexistence_sync_tenant_id_idx"
