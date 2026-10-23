@@ -36,6 +36,11 @@ export function getPublicConnectionStatus(baglanti: {
   lastWebhookAt: Date | null
   tokenExpiresAt: Date | null
   sonHataOzeti: string | null
+  connectionMode?: string | null
+  platformType?: string | null
+  isOnBizApp?: boolean | null
+  coexistenceOnboardedAt?: Date | null
+  coexistenceDisconnectedAt?: Date | null
 }): Record<string, unknown> {
   const connected = isWhatsAppBaglantiConnected(baglanti.durum)
   return {
@@ -56,6 +61,12 @@ export function getPublicConnectionStatus(baglanti: {
     lastWebhookAt: baglanti.lastWebhookAt?.toISOString() ?? null,
     tokenExpiresAt: baglanti.tokenExpiresAt?.toISOString() ?? null,
     sonHataOzeti: baglanti.sonHataOzeti,
+    connectionMode: baglanti.connectionMode ?? null,
+    platformType: baglanti.platformType ?? null,
+    isOnBizApp: baglanti.isOnBizApp ?? null,
+    coexistenceOnboardedAt: baglanti.coexistenceOnboardedAt?.toISOString() ?? null,
+    coexistenceDisconnectedAt: baglanti.coexistenceDisconnectedAt?.toISOString() ?? null,
+    yenidenBaglanabilir: Boolean(baglanti.wabaIdMasked && baglanti.phoneNumberIdMasked),
     cloudApiEnabled: env.WHATSAPP_CLOUD_API_ENABLED,
     aktifProvider: connected ? 'WHATSAPP_CLOUD_API' : 'MANUAL_WHATSAPP',
     gercekGonderimAktif: connected && env.WHATSAPP_CLOUD_API_ENABLED,

@@ -82,6 +82,7 @@ model Tenant {
   tahsilatBildirimDenemeleri TahsilatBildirimDeneme[]
   whatsAppBaglanti       WhatsAppBaglanti?
   whatsAppWebhookEvents  WhatsAppWebhookEvent[]
+  whatsAppCoexistenceSyncs WhatsAppCoexistenceSync[]
   whatsAppGelenMesajlar  WhatsAppGelenMesaj[]
   whatsAppMetaSablonlar  WhatsAppMetaSablon[]
   smsBakiye              SmsTenantBakiye?
@@ -1566,17 +1567,60 @@ model WhatsAppBaglanti {
   disconnectedAt           DateTime?              @map("disconnected_at")
   lastWebhookAt            DateTime?              @map("last_webhook_at")
   sonHataOzeti             String?                @map("son_hata_ozeti")
+  /// Token'ı üreten Meta uygulaması. Eski kayıtlarda NULL.
+  metaAppId                String?                @map("meta_app_id")
+  /// CLOUD_API | COEXISTENCE. Eski kayıtlarda NULL (CLOUD_API kabul edilir).
+  connectionMode           String?                @map("connection_mode")
+  /// Coexistence onboarding anı — smb_app_data 24 saat penceresi buradan başlar.
+  coexistenceOnboardedAt   DateTime?              @map("coexistence_onboarded_at")
+  coexistenceDisconnectedAt DateTime?             @map("coexistence_disconnected_at")
+  /// account_update disconnection_info.reason (+ initiated_by). Kişisel veri içermez.
+  coexistenceDisconnectReason String?             @map("coexistence_disconnect_reason")
+  /// Son okunan Meta telefon durumu (GET /{phone}).
+  platformType             String?                @map("platform_type")
+  isOnBizApp               Boolean?               @map("is_on_biz_app")
+  phoneStatus              String?                @map("phone_status")
+  metaStatusCheckedAt      DateTime?              @map("meta_status_checked_at")
   createdAt                DateTime               @default(now()) @map("created_at")
   updatedAt                DateTime               @updatedAt @map("updated_at")
   webhookEvents            WhatsAppWebhookEvent[]
   gelenMesajlar            WhatsAppGelenMesaj[]
   metaSablonlar            WhatsAppMetaSablon[]
+  coexistenceSyncs         WhatsAppCoexistenceSync[]
 
   /// Postgres UNIQUE birden fazla NULL’a izin verir.
   @@unique([phoneNumberId])
   @@index([phoneNumberId])
   @@index([wabaId])
   @@map("whatsapp_baglanti")
+}
+
+/// Coexistence smb_app_data eşitleme istekleri. Meta her onboarding için tür başına tek istek kabul eder.
+model WhatsAppCoexistenceSync {
+  id            String           @id @default(uuid())
+  tenantId      String           @map("tenant_id")
+  tenant        Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  baglantiId    String           @map("baglanti_id")
+  baglanti      WhatsAppBaglanti @relation(fields: [baglantiId], references: [id], onDelete: Cascade)
+  /// coexistenceOnboardedAt ISO değeri — her yeni onboarding yeni hak doğurur.
+  onboardingKey String           @map("onboarding_key")
+  /// KISILER (smb_app_state_sync) | GECMIS (history)
+  syncType      String           @map("sync_type")
+  /// ISTENIYOR | ISTENDI | BASARISIZ | BELIRSIZ | TAMAMLANDI | REDDEDILDI
+  durum         String
+  requestId     String?          @map("request_id")
+  requestedAt   DateTime?        @map("requested_at")
+  /// history webhook progress (0-100).
+  progress      Int?
+  itemsReceived Int              @default(0) @map("items_received")
+  lastWebhookAt DateTime?        @map("last_webhook_at")
+  hataOzeti     String?          @map("hata_ozeti")
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @updatedAt @map("updated_at")
+
+  @@unique([baglantiId, onboardingKey, syncType])
+  @@index([tenantId])
+  @@map("whatsapp_coexistence_sync")
 }
 
 /// Meta webhook olayları — idempotency (metaEventId unique).

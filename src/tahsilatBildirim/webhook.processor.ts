@@ -2,6 +2,7 @@ import { BildirimIsDurumu, WhatsAppBaglantiDurumu } from '@prisma/client'
 import { prisma } from '../lib/prisma.js'
 import { maskPhone } from './phone.js'
 import { isWhatsAppBaglantiConnected } from './connection.public.js'
+import { COEXISTENCE_WEBHOOK_FIELDS, processCoexistenceChange } from './coexistence.webhook.js'
 
 /** OKUNDU > TESLIM_EDILDI > GONDERILDI > others; never regress. */
 export function bildirimStatusRank(durum: BildirimIsDurumu | string): number {
@@ -136,6 +137,15 @@ export async function processWhatsAppWebhookPayload(
     for (const change of entry.changes ?? []) {
       const value = change.value
       if (!value) continue
+      if (change.field && COEXISTENCE_WEBHOOK_FIELDS.has(change.field)) {
+        const outcome = await processCoexistenceChange({
+          wabaId,
+          field: change.field,
+          value
+        })
+        result[outcome] += 1
+        continue
+      }
       const phoneNumberId = value.metadata?.phone_number_id?.trim() || null
 
       const baglanti = phoneNumberId

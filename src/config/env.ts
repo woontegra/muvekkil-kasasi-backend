@@ -166,6 +166,22 @@ const envSchema = z.object({
   }, z.boolean().default(false)),
   WHATSAPP_WEBHOOK_VERIFY_TOKEN: optionalNonEmpty,
   WHATSAPP_APP_SECRET: optionalNonEmpty,
+  /** Secret rotasyonu sırasında webhook imzası için geçici olarak kabul edilen önceki App Secret. */
+  WHATSAPP_APP_SECRET_PREVIOUS: optionalNonEmpty,
+  /**
+   * Coexistence (WhatsApp Business uygulaması + Cloud API) akışları.
+   * Yapılandırılmış Meta uygulamasının (ortak MailCenter Meta app) Coexistence onboarding
+   * izni ve WHATSAPP_WEBHOOK_PUBLIC_URL / WHATSAPP_WEBHOOK_VERIFY_TOKEN hazır olduğunda açılmalı.
+   */
+  WHATSAPP_COEXISTENCE_ENABLED: z.preprocess((v) => {
+    if (typeof v === 'boolean') return v
+    if (typeof v === 'string') {
+      const t = v.trim().toLowerCase()
+      if (t === 'true' || t === '1' || t === 'yes') return true
+      if (t === 'false' || t === '0' || t === 'no') return false
+    }
+    return false
+  }, z.boolean().default(false)),
   /** @deprecated SMS/Netgsm kaldırıldı — yalnızca eski dosya derlemesi için opsiyonel. */
   NETGSM_ENABLED: z.preprocess(() => false, z.boolean().default(false)),
   NETGSM_USERNAME: optionalNonEmpty,

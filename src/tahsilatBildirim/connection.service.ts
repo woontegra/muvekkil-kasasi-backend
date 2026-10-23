@@ -7,11 +7,10 @@ import {
 import type { Request } from 'express'
 import { writeAuditLog } from '../audit/auditService.js'
 import { getRequestMeta } from '../auth/requestMeta.js'
-import {
-  env,
-  resolveWhatsAppAppId,
-  resolveWhatsAppGraphVersion
-} from '../config/env.js'
+import { env, resolveWhatsAppGraphVersion } from '../config/env.js'
+import { describeMetaAppIssues, getMetaAppConfig } from './meta/metaAppConfig.js'
+import { fetchPhoneCoexistenceStatus, listWabaPhoneNumbers } from './meta/coexistence.js'
+import { ensurePhoneWebhookDelivery } from './meta/webhookDelivery.js'
 import { decryptSecret, encryptSecret, resolveTokenEncryptionKey } from '../lib/secretCrypto.js'
 import { prisma } from '../lib/prisma.js'
 import { AppError } from '../middleware/errorHandler.js'
@@ -23,7 +22,6 @@ import {
   normalizeMetaTemplateStatus,
   registerPhoneNumberBestEffort
 } from './meta/embeddedSignup.js'
-import { applyWabaWebhookOverride } from './meta/wabaWebhookOverride.js'
 import { graphFetch } from './meta/graphClient.js'
 import { ensureTenantBildirimDefaults, ensureWhatsAppBaglantiRow } from './settings.service.js'
 import {
@@ -66,25 +64,49 @@ export async function getConnectionDurum(tenantId: string): Promise<Record<strin
 }
 
 export function getEmbeddedSignupPublicConfig(): Record<string, unknown> {
-  const appId = resolveWhatsAppAppId() ?? null
-  const configId = env.WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID ?? null
+  const app = getMetaAppConfig()
   return {
-    appId,
-    configId,
+    appId: app.ok ? app.appId : null,
+    configId: app.ok ? app.configId : null,
     graphVersion: resolveWhatsAppGraphVersion(),
-    configured: Boolean(appId && configId && env.WHATSAPP_APP_SECRET)
+    configured: app.ok,
+    metaUygulamaEksikleri: app.issues,
+    coexistenceEnabled: app.ok && env.WHATSAPP_CLOUD_API_ENABLED && env.WHATSAPP_COEXISTENCE_ENABLED
   }
+}
+
+function assertMetaAppConfigured(): string {
+  const app = getMetaAppConfig()
+  if (!app.ok || !app.appId) {
+    throw new AppError(
+      503,
+      `Meta uygulaması yapılandırması eksik: ${describeMetaAppIssues(app.issues)}.`,
+      'META_APP_NOT_CONFIGURED',
+      { issues: app.issues }
+    )
+  }
+  return app.appId
 }
 
 export type ConnectEmbeddedSignupInput = {
   code: string
   wabaId: string
   phoneNumberId: string
-  pin?: string
 }
 
+function identityMismatch(message: string): AppError {
+  return new AppError(409, `${message} İşlem durduruldu; hiçbir değişiklik yapılmadı.`, 'IDENTITY_MISMATCH')
+}
+
+const REGISTRATION_PENDING_NOTE =
+  'Numara Cloud API’ye kayıtlı değil. Gönderim için yöneticinin 6 haneli PIN ile telefon kaydını tamamlaması gerekir.'
+
 /**
- * Embedded Signup tamamla: code exchange → kaydet → webhook override → phone register (best-effort).
+ * Standart Embedded Signup (WhatsApp Business uygulamasında OLMAYAN numara).
+ * code exchange → WABA/telefon kimliği → is_on_biz_app=false → telefon düzeyi webhook
+ * override (doğrulamalı) → transaction içinde kayıt. Otomatik register yoktur; doğrulama
+ * başarısızsa mevcut kayıt ve token değişmez. Kayıt gerekiyorsa durum ONAY_BEKLIYOR olur ve
+ * register yalnızca completePhoneRegistration ile, PIN ve yeniden doğrulamayla yapılır.
  */
 export async function connectEmbeddedSignup(
   tenantId: string,
@@ -104,103 +126,137 @@ export async function connectEmbeddedSignup(
     throw new AppError(400, 'code, wabaId ve phoneNumberId zorunludur.', 'INVALID_INPUT')
   }
 
+  const appId = assertMetaAppConfigured()
+  const fetchImpl = deps?.fetchImpl
+
   // Production’da açık encryption key zorunlu
   resolveTokenEncryptionKey({ requireExplicit: env.NODE_ENV === 'production' })
 
-  await ensureTenantBildirimDefaults(tenantId)
-
-  // Conflict: aynı phone_number_id başka tenant’ta
-  const conflict = await prisma.whatsAppBaglanti.findFirst({
-    where: {
-      phoneNumberId,
-      NOT: { tenantId }
-    },
-    select: { tenantId: true, id: true }
-  })
-  if (conflict) {
+  const existing = await prisma.whatsAppBaglanti.findUnique({ where: { tenantId } })
+  if (
+    existing?.phoneNumberId &&
+    existing.phoneNumberId !== phoneNumberId &&
+    isWhatsAppBaglantiConnected(existing.durum)
+  ) {
     throw new AppError(
       409,
-      'Bu WhatsApp numarası başka bir büroya bağlı.',
-      'PHONE_NUMBER_CONFLICT'
+      'Bu büroya bağlı başka bir WhatsApp numarası var. Önce mevcut bağlantıyı kaldırın.',
+      'DIFFERENT_NUMBER_CONNECTED'
     )
   }
 
-  await prisma.whatsAppBaglanti.update({
-    where: { tenantId },
-    data: {
-      durum: WhatsAppBaglantiDurumu.BAGLANIYOR,
-      sonHataOzeti: null
-    }
+  const conflict = await prisma.whatsAppBaglanti.findFirst({
+    where: { phoneNumberId, NOT: { tenantId } },
+    select: { id: true }
   })
-
-  const exchange = await exchangeEmbeddedSignupCode(code, { fetchImpl: deps?.fetchImpl })
-  if (!exchange.ok || !exchange.accessToken) {
-    await prisma.whatsAppBaglanti.update({
-      where: { tenantId },
-      data: {
-        durum: WhatsAppBaglantiDurumu.HATA,
-        sonHataOzeti: exchange.errorSummary?.slice(0, 500) ?? 'Code exchange failed'
-      }
-    })
-    throw new AppError(502, 'Meta Embedded Signup kodu doğrulanamadı.', 'CODE_EXCHANGE_FAILED')
+  if (conflict) {
+    throw new AppError(409, 'Bu WhatsApp numarası başka bir büroya bağlı.', 'PHONE_NUMBER_CONFLICT')
   }
 
+  const exchange = await exchangeEmbeddedSignupCode(code, { fetchImpl })
+  if (!exchange.ok || !exchange.accessToken) {
+    throw new AppError(502, 'Meta Embedded Signup kodu doğrulanamadı.', 'CODE_EXCHANGE_FAILED')
+  }
   const accessToken = exchange.accessToken
-  const [phoneInfo, wabaInfo] = await Promise.all([
-    fetchPhoneNumberDetails(phoneNumberId, accessToken, deps?.fetchImpl),
-    fetchWabaDetails(wabaId, accessToken, deps?.fetchImpl)
-  ])
 
-  const encrypted = encryptSecret(accessToken)
-  const tokenExpiresAt =
-    exchange.expiresIn != null
-      ? new Date(Date.now() + exchange.expiresIn * 1000)
-      : null
+  const phones = await listWabaPhoneNumbers(wabaId, accessToken, fetchImpl)
+  if (!phones.ok) {
+    throw new AppError(
+      502,
+      'WhatsApp Business hesabı yeni yetkiyle okunamadı; kimlik doğrulanamadı.',
+      'WABA_ACCESS_FAILED'
+    )
+  }
+  if (!phones.data.some((p) => p.id === phoneNumberId)) {
+    throw identityMismatch('Telefon numarası bu WhatsApp Business hesabına ait değil.')
+  }
 
-  const override = await applyWabaWebhookOverride({
+  const status = await fetchPhoneCoexistenceStatus(phoneNumberId, accessToken, fetchImpl)
+  if (!status.ok || !status.data) {
+    throw new AppError(502, 'Telefon numarasının Meta durumu okunamadı.', 'PHONE_STATUS_FAILED')
+  }
+  if (status.data.id !== phoneNumberId) {
+    throw identityMismatch('Meta telefon kimliği beklenen numarayla eşleşmedi.')
+  }
+  if (status.data.isOnBizApp !== false) {
+    throw new AppError(
+      409,
+      'Bu numara WhatsApp Business uygulamasında kullanılıyor. Coexistence bağlantı akışını kullanın; standart akış durduruldu ve hiçbir değişiklik yapılmadı.',
+      'USE_COEXISTENCE_FLOW'
+    )
+  }
+
+  const delivery = await ensurePhoneWebhookDelivery({
     wabaId,
-    accessToken,
-    fetchImpl: deps?.fetchImpl
-  })
-
-  // Phone register — best-effort; fail etmez
-  await registerPhoneNumberBestEffort({
     phoneNumberId,
     accessToken,
-    pin: input.pin,
-    fetchImpl: deps?.fetchImpl
+    appId,
+    fetchImpl
   })
+  if (!delivery.ok) {
+    throw new AppError(
+      502,
+      'Webhook teslimi Müvekkil Kasa adresine yönlendirilemedi; bağlantı kaydedilmedi.',
+      'WEBHOOK_DELIVERY_FAILED',
+      { failedStep: delivery.failedStep }
+    )
+  }
 
+  const wabaInfo = await fetchWabaDetails(wabaId, accessToken, fetchImpl)
+  const needsRegistration = status.data.platformType !== 'CLOUD_API'
+  const encrypted = encryptSecret(accessToken)
   const now = new Date()
-  const baglanti = await prisma.whatsAppBaglanti.update({
-    where: { tenantId },
-    data: {
-      durum: WhatsAppBaglantiDurumu.BAGLI,
-      provider: 'META_CLOUD',
-      accessTokenEncrypted: encrypted,
-      wabaId,
-      phoneNumberId,
-      wabaIdMasked: maskMetaId(wabaId),
-      phoneNumberIdMasked: maskMetaId(phoneNumberId),
-      displayPhoneNumber: phoneInfo.data?.displayPhoneNumber ?? null,
-      verifiedName: phoneInfo.data?.verifiedName ?? null,
-      businessAccountName: wabaInfo.data?.name ?? null,
-      tokenExpiresAt,
-      webhookOverrideActive: override.overrideVerified,
-      webhookOverrideCallback: override.callbackUri,
-      connectedAt: now,
-      disconnectedAt: null,
-      sonHataOzeti: override.ok
-        ? null
-        : `Webhook override uyarısı: ${(override.errorSummary ?? '').slice(0, 300)}`
+  const tokenExpiresAt =
+    exchange.expiresIn != null ? new Date(now.getTime() + exchange.expiresIn * 1000) : null
+
+  await ensureTenantBildirimDefaults(tenantId)
+
+  const baglanti = await prisma.$transaction(async (tx) => {
+    const raced = await tx.whatsAppBaglanti.findFirst({
+      where: { phoneNumberId, NOT: { tenantId } },
+      select: { id: true }
+    })
+    if (raced) {
+      throw new AppError(409, 'Bu WhatsApp numarası başka bir büroya bağlı.', 'PHONE_NUMBER_CONFLICT')
     }
+    return tx.whatsAppBaglanti.update({
+      where: { tenantId },
+      data: {
+        durum: needsRegistration ? WhatsAppBaglantiDurumu.ONAY_BEKLIYOR : WhatsAppBaglantiDurumu.BAGLI,
+        provider: 'META_CLOUD',
+        accessTokenEncrypted: encrypted,
+        wabaId,
+        phoneNumberId,
+        wabaIdMasked: maskMetaId(wabaId),
+        phoneNumberIdMasked: maskMetaId(phoneNumberId),
+        displayPhoneNumber: status.data!.displayPhoneNumber,
+        verifiedName: status.data!.verifiedName,
+        businessAccountName: wabaInfo.data?.name ?? null,
+        tokenExpiresAt,
+        webhookOverrideActive: true,
+        webhookOverrideCallback: delivery.callbackUri,
+        metaAppId: appId,
+        connectionMode: 'CLOUD_API',
+        isOnBizApp: false,
+        platformType: status.data!.platformType,
+        phoneStatus: status.data!.status,
+        metaStatusCheckedAt: now,
+        coexistenceOnboardedAt: null,
+        coexistenceDisconnectedAt: null,
+        coexistenceDisconnectReason: null,
+        connectedAt: needsRegistration ? null : now,
+        disconnectedAt: null,
+        sonHataOzeti: needsRegistration ? REGISTRATION_PENDING_NOTE : null
+      }
+    })
   })
 
-  // Şablon senkron — best-effort
-  try {
-    await syncTemplates(tenantId, { fetchImpl: deps?.fetchImpl })
-  } catch {
-    // bağlanmayı bozma
+  if (!needsRegistration) {
+    try {
+      await syncTemplates(tenantId, { fetchImpl })
+    } catch {
+      // bağlanmayı bozma
+    }
   }
 
   const meta = getRequestMeta(req)
@@ -210,18 +266,142 @@ export async function connectEmbeddedSignup(
     action: 'WHATSAPP_BAGLANTI_CONNECTED',
     entityType: 'WhatsAppBaglanti',
     entityId: baglanti.id,
-    oldValue: null,
+    oldValue: existing ? { durum: existing.durum, metaAppIdMasked: maskMetaId(existing.metaAppId) } : null,
     newValue: {
       durum: baglanti.durum,
       wabaIdMasked: baglanti.wabaIdMasked,
       phoneNumberIdMasked: baglanti.phoneNumberIdMasked,
-      webhookOverrideActive: baglanti.webhookOverrideActive
+      platformType: baglanti.platformType,
+      kayitGerekli: needsRegistration
     },
     ipAddress: meta.ipAddress,
     userAgent: meta.userAgent
   })
 
-  return getPublicConnectionStatus(baglanti)
+  return { ...getPublicConnectionStatus(baglanti), kayitGerekli: needsRegistration }
+}
+
+/**
+ * Yalnızca standart akışla bağlanmış, Business uygulamasında OLMAYAN ve Cloud API'ye henüz
+ * kayıtlı olmayan numara için. Her çağrıda kimlik ve is_on_biz_app canlı yeniden doğrulanır.
+ */
+export async function completePhoneRegistration(
+  tenantId: string,
+  userId: string,
+  pin: string,
+  req: Request,
+  deps?: { fetchImpl?: typeof fetch }
+): Promise<Record<string, unknown>> {
+  if (!env.WHATSAPP_CLOUD_API_ENABLED) {
+    throw new AppError(503, 'WhatsApp Cloud API özelliği kapalı.', 'FEATURE_DISABLED')
+  }
+  if (!/^\d{6}$/.test(pin)) {
+    throw new AppError(400, 'PIN 6 haneli olmalıdır.', 'INVALID_PIN')
+  }
+  const app = getMetaAppConfig()
+  const fetchImpl = deps?.fetchImpl
+  const baglanti = await prisma.whatsAppBaglanti.findUnique({ where: { tenantId } })
+  if (
+    !baglanti?.accessTokenEncrypted ||
+    !baglanti.wabaId ||
+    !baglanti.phoneNumberId ||
+    baglanti.durum !== WhatsAppBaglantiDurumu.ONAY_BEKLIYOR ||
+    baglanti.connectionMode !== 'CLOUD_API'
+  ) {
+    throw new AppError(409, 'Telefon kaydı bekleyen bir bağlantı yok.', 'REGISTRATION_NOT_PENDING')
+  }
+  if (!app.appId || baglanti.metaAppId !== app.appId) {
+    throw new AppError(
+      409,
+      'Bağlantı tokenı yapılandırılmış Meta uygulamasından alınmamış.',
+      'TOKEN_APP_MISMATCH'
+    )
+  }
+
+  let token: string
+  try {
+    token = decryptSecret(baglanti.accessTokenEncrypted)
+  } catch {
+    throw new AppError(500, 'Token çözülemedi.', 'TOKEN_DECRYPT_FAILED')
+  }
+
+  const phones = await listWabaPhoneNumbers(baglanti.wabaId, token, fetchImpl)
+  if (!phones.ok) {
+    throw new AppError(502, 'WhatsApp Business hesabı okunamadı.', 'WABA_ACCESS_FAILED')
+  }
+  if (!phones.data.some((p) => p.id === baglanti.phoneNumberId)) {
+    throw identityMismatch('Telefon numarası artık bu WhatsApp Business hesabında değil.')
+  }
+  const before = await fetchPhoneCoexistenceStatus(baglanti.phoneNumberId, token, fetchImpl)
+  if (!before.ok || !before.data || before.data.id !== baglanti.phoneNumberId) {
+    throw new AppError(502, 'Telefon numarasının Meta durumu okunamadı.', 'PHONE_STATUS_FAILED')
+  }
+  if (before.data.isOnBizApp !== false) {
+    throw new AppError(
+      409,
+      'Numara WhatsApp Business uygulamasında; kayıt yapılmadı. Coexistence bağlantı akışını kullanın.',
+      'USE_COEXISTENCE_FLOW'
+    )
+  }
+
+  let registerError: string | null = null
+  if (before.data.platformType !== 'CLOUD_API') {
+    const result = await registerPhoneNumberBestEffort({
+      phoneNumberId: baglanti.phoneNumberId,
+      accessToken: token,
+      pin,
+      fetchImpl
+    })
+    if (!result.ok) registerError = result.errorSummary
+  }
+
+  const after =
+    before.data.platformType === 'CLOUD_API'
+      ? before
+      : await fetchPhoneCoexistenceStatus(baglanti.phoneNumberId, token, fetchImpl)
+  const registered = after.ok && after.data?.platformType === 'CLOUD_API'
+  const now = new Date()
+  const updated = await prisma.whatsAppBaglanti.update({
+    where: { id: baglanti.id },
+    data: registered
+      ? {
+          durum: WhatsAppBaglantiDurumu.BAGLI,
+          connectedAt: now,
+          platformType: after.data!.platformType,
+          phoneStatus: after.data!.status,
+          metaStatusCheckedAt: now,
+          sonHataOzeti: null
+        }
+      : {
+          metaStatusCheckedAt: now,
+          sonHataOzeti: `Telefon kaydı tamamlanamadı: ${(registerError ?? 'platform CLOUD_API değil').slice(0, 300)}`
+        }
+  })
+
+  const meta = getRequestMeta(req)
+  await writeAuditLog({
+    tenantId,
+    userId,
+    action: registered ? 'WHATSAPP_PHONE_REGISTERED' : 'WHATSAPP_PHONE_REGISTER_FAILED',
+    entityType: 'WhatsAppBaglanti',
+    entityId: updated.id,
+    oldValue: null,
+    newValue: { phoneNumberIdMasked: updated.phoneNumberIdMasked, durum: updated.durum },
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent
+  })
+
+  if (!registered) {
+    throw new AppError(502, 'Telefon kaydı Meta tarafından tamamlanmadı.', 'PHONE_REGISTER_FAILED')
+  }
+  if (updated.durum === WhatsAppBaglantiDurumu.BAGLI) {
+    try {
+      await syncTemplates(tenantId, { fetchImpl })
+    } catch {
+      // kaydı bozma
+    }
+  }
+  return getPublicConnectionStatus(updated)
 }
 
 export async function verifyConnection(
@@ -242,30 +422,36 @@ export async function verifyConnection(
     throw new AppError(500, 'Token çözülemedi.', 'TOKEN_DECRYPT_FAILED')
   }
 
-  const phone = await fetchPhoneNumberDetails(
-    baglanti.phoneNumberId,
-    token,
-    deps?.fetchImpl
-  )
+  const phone = await fetchPhoneCoexistenceStatus(baglanti.phoneNumberId, token, deps?.fetchImpl)
 
-  if (!phone.ok) {
+  // Geçici Graph hatası çalışan bağlantıyı HATA'ya düşürüp gönderimi durdurmasın.
+  if (!phone.ok || !phone.data) {
     await prisma.whatsAppBaglanti.update({
       where: { tenantId },
       data: {
-        durum: WhatsAppBaglantiDurumu.HATA,
-        sonHataOzeti: phone.errorSummary?.slice(0, 500) ?? 'Verify failed'
+        sonHataOzeti: `Doğrulama başarısız: ${(phone.errorSummary ?? 'Meta yanıtı yok').slice(0, 400)}`
       }
     })
     throw new AppError(502, 'WhatsApp bağlantı doğrulaması başarısız.', 'VERIFY_FAILED')
   }
 
+  const now = new Date()
+  const cloudReady =
+    phone.data.platformType === 'CLOUD_API' &&
+    (phone.data.status == null || phone.data.status === 'CONNECTED')
   const updated = await prisma.whatsAppBaglanti.update({
     where: { tenantId },
     data: {
-      durum: WhatsAppBaglantiDurumu.BAGLI,
-      displayPhoneNumber: phone.data?.displayPhoneNumber ?? baglanti.displayPhoneNumber,
-      verifiedName: phone.data?.verifiedName ?? baglanti.verifiedName,
-      sonHataOzeti: null
+      ...(cloudReady ? { durum: WhatsAppBaglantiDurumu.BAGLI } : {}),
+      displayPhoneNumber: phone.data.displayPhoneNumber ?? baglanti.displayPhoneNumber,
+      verifiedName: phone.data.verifiedName ?? baglanti.verifiedName,
+      platformType: phone.data.platformType,
+      isOnBizApp: phone.data.isOnBizApp,
+      phoneStatus: phone.data.status,
+      metaStatusCheckedAt: now,
+      sonHataOzeti: cloudReady
+        ? null
+        : `Numara Cloud API’de gönderime hazır değil (platform_type=${phone.data.platformType ?? '?'}, status=${phone.data.status ?? '?'}).`
     }
   })
 
@@ -277,12 +463,12 @@ export async function verifyConnection(
     entityType: 'WhatsAppBaglanti',
     entityId: updated.id,
     oldValue: null,
-    newValue: { durum: updated.durum },
+    newValue: { durum: updated.durum, platformType: updated.platformType, phoneStatus: updated.phoneStatus },
     ipAddress: meta.ipAddress,
     userAgent: meta.userAgent
   })
 
-  return getPublicConnectionStatus(updated)
+  return { ...getPublicConnectionStatus(updated), cloudApiHazir: cloudReady }
 }
 
 export async function syncTemplates(
@@ -464,6 +650,15 @@ export async function disconnectConnection(
       tokenExpiresAt: null,
       webhookOverrideActive: false,
       webhookOverrideCallback: null,
+      metaAppId: null,
+      connectionMode: null,
+      coexistenceOnboardedAt: null,
+      coexistenceDisconnectedAt: null,
+      coexistenceDisconnectReason: null,
+      platformType: null,
+      isOnBizApp: null,
+      phoneStatus: null,
+      metaStatusCheckedAt: null,
       disconnectedAt: now,
       sonHataOzeti: null
     }

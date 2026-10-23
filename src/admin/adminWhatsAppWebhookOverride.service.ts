@@ -12,6 +12,7 @@ import {
   extractOverrideCallbackUri,
   getSubscribedApps
 } from '../tahsilatBildirim/meta/wabaWebhookOverride.js'
+import { getMetaAppConfig } from '../tahsilatBildirim/meta/metaAppConfig.js'
 import { writeAdminAuditLog } from './adminAudit.service.js'
 
 export type WebhookOverrideUiDurum = 'PASIF' | 'MK_YA_YONLENDIRILIYOR'
@@ -42,6 +43,22 @@ async function requireConnectedBaglanti(tenantId: string) {
     throw new AppError(400, 'Tenant WABA ID kayıtlı değil.', 'WABA_MISSING')
   }
   return baglanti
+}
+
+/**
+ * subscribed_apps yazımı token'ın ait olduğu uygulamanın aboneliğini değiştirir. Kayıtlı token
+ * yapılandırılmış Meta uygulamasından farklı bir uygulamaya aitse o uygulamaya yazılmaz.
+ * metaAppId boş olan eski bağlantılar yapılandırılmış uygulamayla alınmıştır.
+ */
+function requireConfiguredAppToken(baglanti: { metaAppId: string | null }): void {
+  const app = getMetaAppConfig()
+  if (!app.appId || (baglanti.metaAppId && baglanti.metaAppId !== app.appId)) {
+    throw new AppError(
+      409,
+      'Bu bağlantının tokenı yapılandırılmış Meta uygulamasına ait değil; webhook aboneliği değiştirilemez.',
+      'TOKEN_APP_MISMATCH'
+    )
+  }
 }
 
 /**
@@ -125,6 +142,7 @@ export async function enableAdminWhatsAppWebhookOverride(
   deps?: { fetchImpl?: typeof fetch }
 ): Promise<Record<string, unknown>> {
   const baglanti = await requireConnectedBaglanti(tenantId)
+  requireConfiguredAppToken(baglanti)
   const callbackUri = mkCallbackUrl()
   if (!env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim()) {
     throw new AppError(
@@ -207,6 +225,7 @@ export async function disableAdminWhatsAppWebhookOverride(
   deps?: { fetchImpl?: typeof fetch }
 ): Promise<Record<string, unknown>> {
   const baglanti = await requireConnectedBaglanti(tenantId)
+  requireConfiguredAppToken(baglanti)
   const creds = await loadTenantCloudCredentials(tenantId)
   if (!creds.ok) {
     throw new AppError(400, creds.message, creds.code)

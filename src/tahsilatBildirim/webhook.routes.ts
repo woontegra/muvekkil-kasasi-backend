@@ -46,6 +46,21 @@ export function verifyMetaSignature(
   }
 }
 
+/** Geçerli App Secret + rotasyon süresince önceki secret. */
+export function webhookAppSecrets(): string[] {
+  return [env.WHATSAPP_APP_SECRET, env.WHATSAPP_APP_SECRET_PREVIOUS].filter(
+    (s): s is string => typeof s === 'string' && s.length > 0
+  )
+}
+
+export function verifyMetaSignatureAny(
+  rawBody: Buffer | undefined,
+  signatureHeader: string,
+  appSecrets: string[]
+): boolean {
+  return appSecrets.some((secret) => verifyMetaSignature(rawBody, signatureHeader, secret))
+}
+
 async function handleVerify(req: Request, res: Response): Promise<void> {
   if (!webhookEnabled()) {
     notEnabled(res)
@@ -86,8 +101,8 @@ async function handlePost(req: Request, res: Response): Promise<void> {
     return
   }
 
-  const appSecret = env.WHATSAPP_APP_SECRET ?? ''
-  if (!appSecret) {
+  const appSecrets = webhookAppSecrets()
+  if (appSecrets.length === 0) {
     res.status(503).json({
       ok: false,
       code: 'NOT_CONFIGURED',
@@ -97,7 +112,7 @@ async function handlePost(req: Request, res: Response): Promise<void> {
   }
 
   const rawBody = (req as ReqWithRaw).rawBody
-  if (!verifyMetaSignature(rawBody, signature, appSecret)) {
+  if (!verifyMetaSignatureAny(rawBody, signature, appSecrets)) {
     res.status(401).json({
       ok: false,
       code: 'SIGNATURE_INVALID',

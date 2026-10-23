@@ -4,7 +4,9 @@ import { UserRole } from '@prisma/client'
 import { z } from 'zod'
 import { requireAuth } from '../middleware/requireAuth.js'
 import { requireRole } from '../middleware/requireRole.js'
+import { getMessagingHealth } from './messaging.health.js'
 import {
+  completePhoneRegistration,
   connectEmbeddedSignup,
   disconnectConnection,
   getConnectionDurum,
@@ -12,6 +14,12 @@ import {
   syncTemplates,
   verifyConnection
 } from './connection.service.js'
+import {
+  connectCoexistence,
+  getCoexistenceDurum,
+  refreshCoexistenceMetaStatus,
+  requestCoexistenceSync
+} from './coexistence.service.js'
 
 /**
  * Tenant WhatsApp Cloud bağlantı REST.
@@ -31,8 +39,22 @@ function asyncHandler(fn: (req: Request, res: Response, next: NextFunction) => P
 const completeSchema = z.object({
   code: z.string().min(1).max(4000),
   wabaId: z.string().min(1).max(128),
-  phoneNumberId: z.string().min(1).max(128),
-  pin: z.string().min(4).max(16).optional()
+  phoneNumberId: z.string().min(1).max(128)
+})
+
+const phoneRegistrationSchema = z.object({
+  pin: z.string().regex(/^\d{6}$/)
+})
+
+const coexistenceConnectSchema = z.object({
+  mod: z.enum(['ILK_BAGLANTI', 'YENIDEN_BAGLANTI']),
+  code: z.string().min(1).max(4000),
+  wabaId: z.string().min(1).max(128),
+  phoneNumberId: z.string().min(1).max(128).optional().nullable()
+})
+
+const coexistenceSyncSchema = z.object({
+  tur: z.enum(['KISILER', 'GECMIS'])
 })
 
 const customTemplateSchema = z.object({
@@ -104,6 +126,79 @@ whatsappBaglantiRouter.post(
       body,
       req
     )
+    res.json({ ok: true, ...result })
+  })
+)
+
+whatsappBaglantiRouter.post(
+  '/telefon-kaydi',
+  requireAuth,
+  requireRole(...YONETICI),
+  asyncHandler(async (req, res) => {
+    const body = phoneRegistrationSchema.parse(req.body)
+    const result = await completePhoneRegistration(req.auth!.tenantId, req.auth!.sub, body.pin, req)
+    res.json({ ok: true, ...result })
+  })
+)
+
+whatsappBaglantiRouter.get(
+  '/mesaj-durumu',
+  requireAuth,
+  requireRole(...OKUMA),
+  asyncHandler(async (req, res) => {
+    const result = await getMessagingHealth(req.auth!.tenantId)
+    res.json({ ok: true, ...result })
+  })
+)
+
+whatsappBaglantiRouter.get(
+  '/coexistence/durum',
+  requireAuth,
+  requireRole(...OKUMA),
+  asyncHandler(async (req, res) => {
+    const result = await getCoexistenceDurum(req.auth!.tenantId)
+    res.json({ ok: true, ...result })
+  })
+)
+
+whatsappBaglantiRouter.post(
+  '/coexistence/baglan',
+  requireAuth,
+  requireRole(...YONETICI),
+  asyncHandler(async (req, res) => {
+    const body = coexistenceConnectSchema.parse(req.body)
+    const result = await connectCoexistence(
+      req.auth!.tenantId,
+      req.auth!.sub,
+      {
+        mode: body.mod,
+        code: body.code,
+        wabaId: body.wabaId,
+        phoneNumberId: body.phoneNumberId ?? null
+      },
+      req
+    )
+    res.json({ ok: true, ...result })
+  })
+)
+
+whatsappBaglantiRouter.post(
+  '/coexistence/esitle',
+  requireAuth,
+  requireRole(...YONETICI),
+  asyncHandler(async (req, res) => {
+    const body = coexistenceSyncSchema.parse(req.body)
+    const result = await requestCoexistenceSync(req.auth!.tenantId, req.auth!.sub, body.tur, req)
+    res.json({ ok: true, ...result })
+  })
+)
+
+whatsappBaglantiRouter.post(
+  '/coexistence/meta-durum-yenile',
+  requireAuth,
+  requireRole(...YONETICI),
+  asyncHandler(async (req, res) => {
+    const result = await refreshCoexistenceMetaStatus(req.auth!.tenantId)
     res.json({ ok: true, ...result })
   })
 )

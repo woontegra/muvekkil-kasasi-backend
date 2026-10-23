@@ -60,7 +60,8 @@ export const BACKUP_TABLES: readonly BackupTableSpec[] = [
   { model: 'WhatsAppBaglanti', delegate: 'whatsAppBaglanti', scope: 'tenantId' },
   { model: 'WhatsAppWebhookEvent', delegate: 'whatsAppWebhookEvent', scope: 'tenantId' },
   { model: 'WhatsAppGelenMesaj', delegate: 'whatsAppGelenMesaj', scope: 'tenantId' },
-  { model: 'WhatsAppMetaSablon', delegate: 'whatsAppMetaSablon', scope: 'tenantId' }
+  { model: 'WhatsAppMetaSablon', delegate: 'whatsAppMetaSablon', scope: 'tenantId' },
+  { model: 'WhatsAppCoexistenceSync', delegate: 'whatsAppCoexistenceSync', scope: 'tenantId' }
 ] as const
 
 export function shouldBackupTenant(row: { demoMu: boolean; lisansDurumu: string }): boolean {
