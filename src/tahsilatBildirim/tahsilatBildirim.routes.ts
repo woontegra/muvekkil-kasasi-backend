@@ -6,6 +6,7 @@ import { requireAuth } from '../middleware/requireAuth.js'
 import { requireRole } from '../middleware/requireRole.js'
 import { getBildirimOzet, listBildirimIsleri } from './list.service.js'
 import { planJobsForTenant } from './planner.service.js'
+import { bugunGonderimAtlamaOzeti } from './gonderimAtlamaOzeti.service.js'
 import {
   getSettings,
   getWhatsAppDurum,
@@ -242,9 +243,13 @@ tahsilatBildirimRouter.post(
         : result.reason === 'otomasyon_kapali'
           ? 'Büro otomasyonu kapalı. Ayarlardan otomatik hatırlatmaları açın.'
           : undefined
+    const gonderimAsamasi = result.skipped
+      ? undefined
+      : await bugunGonderimAtlamaOzeti(req.auth!.tenantId)
     res.json({
       ok: true,
       result,
+      ...(gonderimAsamasi ? { gonderimAsamasi } : {}),
       ...(reasonMessage ? { message: reasonMessage } : {})
     })
   })
