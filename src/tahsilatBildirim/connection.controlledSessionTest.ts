@@ -20,6 +20,13 @@ import { env } from '../config/env.js'
 import { AppError } from '../middleware/errorHandler.js'
 import { prisma } from '../lib/prisma.js'
 import { isWhatsAppBaglantiConnected } from './connection.public.js'
+import { loadTenantCloudCredentials } from './connection.service.js'
+import {
+  normalizeCallbackUrl,
+  readPhoneWebhookConfiguration,
+  resolveWebhookRouting,
+  type WebhookRouting
+} from './meta/webhookDelivery.js'
 import { maskPhone, normalizeTurkiyePhone } from './phone.js'
 import { resolveWhatsAppProvider } from './providers/whatsappProvider.js'
 import { ymdTr } from './time.js'
@@ -86,13 +93,40 @@ async function resolveAnchorTaksit(tenantId: string, toDigits: string) {
 }
 
 /**
+ * webhookOverrideActive=true iken teslim adresi Meta'dan salt okunur doğrulanır
+ * (GET /{PHONE}?fields=webhook_configuration). Etkin hedef Müvekkil Kasa değilse
+ * veya doğrulanamıyorsa test engellenir.
+ */
+async function assertWebhookRoutedToMuvekkil(
+  tenantId: string,
+  fetchImpl?: typeof fetch
+): Promise<WebhookRouting> {
+  const notAllowed = (detail: string) =>
+    new AppError(
+      409,
+      `Webhook override aktif; kontrollü test yalnızca etkin webhook hedefi Müvekkil Kasa ise yapılır (${detail}).`,
+      'OVERRIDE_ACTIVE_NOT_ALLOWED'
+    )
+  const muvekkilUrl = normalizeCallbackUrl(env.WHATSAPP_WEBHOOK_PUBLIC_URL)
+  if (!muvekkilUrl) throw notAllowed('WHATSAPP_WEBHOOK_PUBLIC_URL tanımlı değil')
+  const creds = await loadTenantCloudCredentials(tenantId)
+  if (!creds.ok) throw notAllowed(creds.code)
+  const read = await readPhoneWebhookConfiguration(creds.phoneNumberId, creds.accessToken, fetchImpl)
+  if (!read.ok) throw notAllowed('webhook hedefi Meta üzerinden doğrulanamadı')
+  const routing = resolveWebhookRouting(read.data, muvekkilUrl)
+  if (!routing.routedToMuvekkil) throw notAllowed('etkin webhook hedefi başka bir adres')
+  return routing
+}
+
+/**
  * Gerçek Meta text gönderimi — yalnızca confirm=true ve açık `to` ile.
  * Çift gönderimi DB idempotencyKey ile engeller.
  */
 export async function sendControlledSessionCloudTextTest(
   adminId: string,
   input: { tenantId: string; to: string; confirm: true },
-  req: Request
+  req: Request,
+  deps: { fetchImpl?: typeof fetch } = {}
 ): Promise<Record<string, unknown>> {
   if (!input.confirm) {
     throw new AppError(400, 'Gerçek gönderim için confirm=true zorunludur.', 'CONFIRM_REQUIRED')
@@ -111,13 +145,10 @@ export async function sendControlledSessionCloudTextTest(
   if (!baglanti || !isWhatsAppBaglantiConnected(baglanti.durum)) {
     throw new AppError(400, 'Tenant WhatsApp bağlantısı aktif değil.', 'WHATSAPP_NOT_CONNECTED')
   }
-  if (baglanti.webhookOverrideActive) {
-    throw new AppError(
-      409,
-      'Bu test yalnızca webhookOverrideActive=false (paylaşılan/import) bağlantı için.',
-      'OVERRIDE_ACTIVE_NOT_ALLOWED'
-    )
-  }
+  const webhookRouting = baglanti.webhookOverrideActive
+    ? await assertWebhookRoutedToMuvekkil(tenantId, deps.fetchImpl)
+    : null
+  const webhookOverrideActive = baglanti.webhookOverrideActive
 
   const day = ymdTr(new Date())
   const key = idemKey(tenantId, toNorm, day)
@@ -134,7 +165,7 @@ export async function sendControlledSessionCloudTextTest(
       durum: existing.durum,
       providerMessageId: existing.providerMessageId,
       denemeSayisi: existing.denemeler.length,
-      webhookOverrideActive: false,
+      webhookOverrideActive,
       note: 'Aynı gün/alıcı için önceki başarılı test (ikinci gönderim yok). TESLIM/OKUNDU beklenmez.'
     }
   }
@@ -170,7 +201,7 @@ export async function sendControlledSessionCloudTextTest(
       durum: job.durum,
       providerMessageId: job.providerMessageId,
       denemeSayisi: job.denemeler.length,
-      webhookOverrideActive: false,
+      webhookOverrideActive,
       note: 'Önceki başarılı deneme var; yeniden gönderilmedi.'
     }
   }
@@ -226,7 +257,7 @@ export async function sendControlledSessionCloudTextTest(
         connectionId: baglanti.id,
         jobId: job.id,
         code: sendResult.code,
-        webhookOverrideActive: false
+        webhookOverrideActive
       },
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent
@@ -282,7 +313,7 @@ export async function sendControlledSessionCloudTextTest(
       jobId: job.id,
       providerMessageId,
       durum: 'GONDERILDI',
-      webhookOverrideActive: false,
+      webhookOverrideActive,
       matchedMuvekkil: anchor.matchedMuvekkil,
       note: 'TESLIM/OKUNDU üretilmedi / assert edilmedi'
       // message body yok
@@ -302,8 +333,9 @@ export async function sendControlledSessionCloudTextTest(
     providerMessageId,
     denemeSayisi: denemeCount + 1,
     telefonMaskeli,
-    webhookOverrideActive: false,
-    webhookStatusExpected: false,
+    webhookOverrideActive,
+    webhookRoutingSource: webhookRouting?.source ?? null,
+    webhookStatusExpected: Boolean(webhookRouting?.routedToMuvekkil),
     message: 'MASKED'
   }
 }
