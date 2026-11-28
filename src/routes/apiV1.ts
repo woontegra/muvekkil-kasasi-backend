@@ -33,12 +33,14 @@ import { woontegraWebsiteProvisionRouter } from '../integrations/woontegraWebsit
 import { randevularRouter } from '../randevu/randevu.routes.js'
 import { kurlarRouter } from '../kurlar/kurlar.routes.js'
 import { finansKalemleriRouter } from '../finansKalemi/finansKalemi.routes.js'
+import { mobilSurumRouter } from '../mobil/mobilSurum.routes.js'
 
 export const apiV1Router = Router()
 
 apiV1Router.use('/admin', adminRouter)
 apiV1Router.use('/integrations/woontegra-website', woontegraWebsiteProvisionRouter)
 apiV1Router.use('/integrations/whatsapp', whatsappWebhookRouter)
+apiV1Router.use('/mobil', mobilSurumRouter)
 apiV1Router.use(tenantContext)
 apiV1Router.use('/auth', authRouter)
 apiV1Router.use('/auth/mobile', authMobileRouter)
