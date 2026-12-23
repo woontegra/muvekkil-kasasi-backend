@@ -225,27 +225,33 @@ function addDaysYmd(ymd: string, delta: number): string {
 
 async function defaultFetch(url: string): Promise<string> {
   assertTcmbUrl(url)
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS)
-  try {
-    let lastErr: unknown
-    for (let i = 0; i <= MAX_RETRIES; i++) {
-      try {
-        const res = await fetch(url, {
-          signal: ctrl.signal,
-          headers: { Accept: 'application/xml,text/xml,*/*' }
-        })
-        if (!res.ok) throw new Error(`TCMB HTTP ${res.status}`)
-        return await res.text()
-      } catch (e) {
-        lastErr = e
-        if (i < MAX_RETRIES) await new Promise((r) => setTimeout(r, 300 * (i + 1)))
-      }
+  let lastErr: unknown
+  for (let i = 0; i <= MAX_RETRIES; i++) {
+    // Her denemenin kendi süresi var (eskiden tek sayaç tüm denemeleri birlikte kesiyordu).
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS)
+    try {
+      const res = await fetch(url, {
+        signal: ctrl.signal,
+        headers: {
+          Accept: 'application/xml,text/xml,*/*',
+          // TCMB sitesi tarayıcı kimliği olmayan istekleri bazı sunuculardan reddedebiliyor.
+          'User-Agent': 'Mozilla/5.0 (compatible; MuvekkilKasasi/1.0; +https://www.woontegra.com)'
+        }
+      })
+      // 404: o gün bülten yok (hafta sonu/tatil) — tekrar denemeye gerek yok.
+      if (res.status === 404) throw Object.assign(new Error('TCMB HTTP 404'), { kalici: true })
+      if (!res.ok) throw new Error(`TCMB HTTP ${res.status}`)
+      return await res.text()
+    } catch (e) {
+      lastErr = e
+      if ((e as { kalici?: boolean }).kalici) break
+      if (i < MAX_RETRIES) await new Promise((r) => setTimeout(r, 300 * (i + 1)))
+    } finally {
+      clearTimeout(timer)
     }
-    throw lastErr instanceof Error ? lastErr : new Error('TCMB erişilemedi.')
-  } finally {
-    clearTimeout(timer)
   }
+  throw lastErr instanceof Error ? lastErr : new Error('TCMB erişilemedi.')
 }
 
 function buildSnapshot(
@@ -330,7 +336,10 @@ async function fetchTcmbRatesUncached(
     }
   }
 
-  void lastError
+  console.error(
+    '[tcmb] Kur alınamadı:',
+    lastError instanceof Error ? `${lastError.name}: ${lastError.message}${(lastError as { cause?: { code?: string } }).cause?.code ? ` (${(lastError as { cause?: { code?: string } }).cause?.code})` : ''}` : lastError
+  )
   if (lastSuccessful) {
     const staleSnap: TcmbRatesSnapshot = {
       ...lastSuccessful,
