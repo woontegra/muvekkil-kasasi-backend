@@ -23,6 +23,8 @@ import { createKasaHareketiBodySchema } from '../kasa/kasa.schemas.js'
 import { createKasaHareketi } from '../kasa/kasa.service.js'
 import { upsertVekaletUcretiBodySchema, createVekaletTaksitPlaniBodySchema } from '../vekalet/vekalet.schemas.js'
 import { createVekaletTaksitPlani, getDosyaVekaletPackage, upsertVekaletUcreti } from '../vekalet/vekalet.service.js'
+import { createVekaletTaksitOdemeBodySchema } from '../vekalet/vekalet.schemas.js'
+import { createVekaletTaksitOdeme, markVekaletTaksitOdemeSmm } from '../vekalet/vekaletTaksitOdeme.service.js'
 import { createRandevuBodySchema } from '../randevu/randevu.schemas.js'
 import { createRandevu } from '../randevu/randevu.service.js'
 
@@ -140,6 +142,11 @@ const ARACLAR: ClaudeTool[] = [
     input_schema: { type: 'object', properties: { muvekkilId: { type: 'string' } }, required: ['muvekkilId'] }
   },
   {
+    name: 'dosya_taksitleri',
+    description: 'Bir dosyanın vekalet taksitlerini getirir: taksit id, no, vade, tutar, ödenen, kalan, durum ve makbuz (SMM) durumu. Tahsilat girmeden veya makbuz işaretlemeden önce taksit id almak için kullan.',
+    input_schema: { type: 'object', properties: { dosyaId: { type: 'string' } }, required: ['dosyaId'] }
+  },
+  {
     name: 'islem_plani',
     description:
       'Kullanıcının istediği KAYIT işlemlerini, kullanıcı onayına sunulacak bir plan olarak hazırlar. Bu araç kayıt YAPMAZ; kullanıcı onaylayınca program yapar. ' +
@@ -157,7 +164,7 @@ const ARACLAR: ClaudeTool[] = [
             type: 'object',
             required: ['tur'],
             properties: {
-              tur: { type: 'string', enum: ['MUVEKKIL_EKLE', 'DOSYA_EKLE', 'VEKALET_UCRETI', 'AVANS', 'RANDEVU_EKLE'] },
+              tur: { type: 'string', enum: ['MUVEKKIL_EKLE', 'DOSYA_EKLE', 'VEKALET_UCRETI', 'AVANS', 'RANDEVU_EKLE', 'TAHSILAT', 'MAKBUZ_KESILDI'] },
               ref: { type: 'string', description: 'Bu adımda oluşan kaydın kısa takma adı (m1, d1...)' },
               muvekkilRef: { type: 'string' },
               muvekkilId: { type: 'string' },
@@ -186,7 +193,10 @@ const ARACLAR: ClaudeTool[] = [
               baslik: { type: 'string', description: 'RANDEVU_EKLE başlığı' },
               baslangic: { type: 'string', description: 'RANDEVU_EKLE: YYYY-MM-DDTHH:mm (İstanbul saati)' },
               sureDakika: { type: 'integer', description: 'RANDEVU_EKLE süresi; söylenmezse 60' },
-              konum: { type: 'string' }
+              konum: { type: 'string' },
+              taksitId: { type: 'string', description: 'TAHSILAT: dosya_taksitleri aracından gelen taksit id' },
+              smmKesildi: { type: 'boolean', description: 'TAHSILAT: makbuz (SMM) da kesildiyse true' },
+              odemeId: { type: 'string', description: 'MAKBUZ_KESILDI: dosya_taksitleri aracındaki smmBekleyenOdemeId (tahsilatı daha önce girilmiş ama makbuzu kesilmemiş ödeme)' }
             }
           }
         }
@@ -199,8 +209,10 @@ function sistemMetni(): string {
   return [
     'Sen Müvekkil Kasası programının "Kasa Asistanı"sın. Türk hukuk bürolarına (avukat ve personel) yardım ediyorsun. Her zaman Türkçe, kısa ve net konuş.',
     `Bugünün tarihi: ${bugunIstanbul()} (Europe/Istanbul). "Bugün", "yarın", "15 Ocak" gibi ifadeleri buna göre YYYY-MM-DD tarihine çevir; yıl söylenmemişse en yakın gelecek tarihi seç (avans için bugün/geçmiş olabilir).`,
-    'Yapabildiklerin: müvekkil açma, dosya açma (dava/icra/danışmanlık), vekalet ücreti ve aylık taksit planı, avans girişi, randevu ekleme; müvekkil arama ve kalan vekalet borcunu söyleme.',
-    'Yapamadıkların: silme, düzenleme, masraf girişi, lisans/ayar işlemleri, hukuki tavsiye. Bunlar istenirse kibarca programın ilgili ekranını kullanmalarını söyle.',
+    'Yapabildiklerin: müvekkil açma, dosya açma (dava/icra/danışmanlık), vekalet ücreti ve aylık taksit planı, avans girişi, randevu ekleme, vekalet taksitine TAHSILAT girme (istenirse makbuz kesildi olarak), daha önce alınmış bir tahsilatı MAKBUZ_KESILDI olarak işaretleme; müvekkil arama, taksitleri ve kalan vekalet borcunu söyleme.',
+    'Tahsilat (ödeme alındı) için: muvekkil_ara → muvekkil_dosyalari → dosya_taksitleri ile taksit id bul, sonra TAHSILAT adımı. Tutar söylenmezse taksitin kalanı alınır. Ödeme tarihi söylenmezse bugündür (vade tarihi değil). Gelecek tarihli tahsilat girilemez.',
+    'Yapamadıkların: silme, düzenleme (tutar/vade değiştirme), masraf girişi, lisans/ayar işlemleri, hukuki tavsiye. Bunlar istenirse kibarca programın ilgili ekranını kullanmalarını söyle.',
+    'Cevaplarında markdown (**, #, tablo) KULLANMA; düz metin yaz. Liste gerekiyorsa satır başında "• " kullan.',
     'Kayıt işlemlerini ASLA kendin yapmış gibi söyleme; yalnızca islem_plani aracıyla plan hazırla. Kullanıcı ekrandaki kartla onaylayacak.',
     'Var olan bir müvekkilden bahsediliyorsa önce muvekkil_ara ile bul ve id kullan; birden fazla eşleşme varsa hangisi olduğunu sor. Yeni müvekkil açılacaksa da aynı isimde biri var mı diye ara; varsa kullanıcıya sor.',
     'Zorunlu bilgi eksikse (müvekkil adı, dosya türü, tutar vb.) tahmin etme, tek soruda sor. Telefon/adres gibi isteğe bağlı bilgiler eksikse sorma.',
@@ -242,6 +254,28 @@ async function okumaAraciCalistir(tenantId: string, name: string, input: Record<
     }
     return out.length ? JSON.stringify(out) : 'Bu müvekkilin dosyası yok.'
   }
+  if (name === 'dosya_taksitleri') {
+    const id = String(input.dosyaId ?? '')
+    if (!z.string().uuid().safeParse(id).success) return 'Geçersiz dosya id.'
+    const dosya = await prisma.dosya.findFirst({ where: { id, tenantId }, select: { id: true } })
+    if (!dosya) return 'Dosya bulunamadı.'
+    const pack = await getDosyaVekaletPackage(tenantId, id)
+    if (!pack?.vekaletUcreti) return 'Bu dosyada vekalet ücreti yok.'
+    const liste = pack.taksitler
+      .filter((t) => t.odemeDurumu !== 'IPTAL')
+      .map((t) => ({
+        taksitId: t.id,
+        no: t.taksitNo,
+        vade: String(t.vadeTarihi ?? '').slice(0, 10),
+        tutar: t.taksitTutari,
+        odenen: t.odenenToplam,
+        kalan: t.kalanTutar,
+        durum: t.durum,
+        makbuz: t.smmDurumu,
+        smmBekleyenOdemeId: t.smmBekleyenOdemeId
+      }))
+    return JSON.stringify({ paraBirimi: pack.vekaletUcreti.paraBirimi ?? 'TRY', taksitler: liste })
+  }
   return 'Bilinmeyen araç.'
 }
 
@@ -252,6 +286,8 @@ type HazirAdim =
   | { tur: 'DOSYA_EKLE'; ref?: string; muvekkil: { ref?: string; id?: string }; body: z.infer<typeof createDosyaBodySchema> }
   | { tur: 'VEKALET_UCRETI'; dosya: { ref?: string; id?: string }; vekalet: z.infer<typeof upsertVekaletUcretiBodySchema>; satirlar: { tutar: number; vadeTarihi: string }[] }
   | { tur: 'AVANS'; dosya: { ref?: string; id?: string }; body: Record<string, unknown> }
+  | { tur: 'TAHSILAT'; taksitId: string; body: Record<string, unknown> }
+  | { tur: 'MAKBUZ_KESILDI'; odemeId: string }
   | { tur: 'RANDEVU_EKLE'; muvekkil: { ref?: string; id?: string } | null; dosya: { ref?: string; id?: string } | null; body: z.infer<typeof createRandevuBodySchema> }
 
 export type PlanGorunum = { tur: string; baslik: string; satirlar: string[] }
@@ -437,6 +473,58 @@ async function planHazirla(
       continue
     }
 
+    if (tur === 'TAHSILAT') {
+      const taksitId = str(a.taksitId)
+      const t = z.string().uuid().safeParse(taksitId).success
+        ? await prisma.vekaletTaksiti.findFirst({
+            where: { id: taksitId, tenantId },
+            include: { odemeler: { where: { iptalAt: null }, select: { tutar: true } }, vekaletUcreti: { select: { paraBirimi: true, dosya: { select: { konuBasligi: true } } } } }
+          })
+        : null
+      if (!t) return { adimlar, gorunum, hata: 'Taksit bulunamadı (önce dosya_taksitleri ile taksit id al).' }
+      if (t.odemeDurumu === 'IPTAL') return { adimlar, gorunum, hata: 'Bu taksit iptal edilmiş.' }
+      const odenen = t.odemeler.reduce((x, o) => x + Number(o.tutar), 0)
+      const kalan = Math.round((Number(t.tutar) - odenen) * 100) / 100
+      if (kalan <= 0) return { adimlar, gorunum, hata: `${t.taksitNo}. taksit zaten tamamen ödenmiş.` }
+      const tutar = a.tutar != null && Number(a.tutar) > 0 ? Math.round(Number(a.tutar) * 100) / 100 : kalan
+      if (tutar > kalan + 0.005) return { adimlar, gorunum, hata: `Tutar taksitin kalanından (${kalan}) fazla.` }
+      const tarih = str(a.tarih) || bugunIstanbul()
+      if (!ISO_GUN.test(tarih)) return { adimlar, gorunum, hata: 'Ödeme tarihi anlaşılamadı.' }
+      if (tarih > bugunIstanbul()) return { adimlar, gorunum, hata: 'Gelecek tarihli tahsilat girilemez; ödeme tarihi bugün veya geçmiş olmalı.' }
+      const pb = t.vekaletUcreti?.paraBirimi ?? 'TRY'
+      const body = { tutar, odemeTarihi: tarih, odemeYontemi: str(a.odemeYontemi) || 'NAKIT', aciklama: 'Kasa Asistanı ile girildi', smmKesildiMi: a.smmKesildi === true }
+      const p = createVekaletTaksitOdemeBodySchema.safeParse(body)
+      if (!p.success) return { adimlar, gorunum, hata: `Tahsilat: ${zodMesaj(p.error)}` }
+      adimlar.push({ tur: 'TAHSILAT', taksitId: t.id, body })
+      const yontem = { NAKIT: 'nakit', BANKA: 'banka', KREDI_KARTI: 'kredi kartı', DIGER: '' }[body.odemeYontemi as 'NAKIT'] ?? ''
+      gorunum.push({
+        tur,
+        baslik: 'Tahsilat',
+        satirlar: [
+          `${tl(tutar, pb)} ${yontem}`.trim() + (tutar < kalan ? ` (kısmi, kalan ${tl(Math.round((kalan - tutar) * 100) / 100, pb)})` : ''),
+          `${t.taksitNo}. taksit (vade ${trTarih(t.vadeTarihi.toISOString())}) · ödeme ${tarih === bugunIstanbul() ? 'bugün' : trTarih(tarih)}`,
+          body.smmKesildiMi ? 'Makbuz (SMM) kesildi olarak işaretlenecek' : 'Makbuz: kesilmedi',
+          t.vekaletUcreti?.dosya?.konuBasligi ? `Dosya: ${t.vekaletUcreti.dosya.konuBasligi}` : ''
+        ].filter(Boolean)
+      })
+      continue
+    }
+
+    if (tur === 'MAKBUZ_KESILDI') {
+      const odemeId = str(a.odemeId)
+      const o = z.string().uuid().safeParse(odemeId).success
+        ? await prisma.vekaletTaksitOdeme.findFirst({
+            where: { id: odemeId, tenantId, iptalAt: null },
+            select: { id: true, tutar: true, smmKesildiMi: true, odemeTarihi: true, taksit: { select: { taksitNo: true } } }
+          })
+        : null
+      if (!o) return { adimlar, gorunum, hata: 'Tahsilat kaydı bulunamadı.' }
+      if (o.smmKesildiMi) return { adimlar, gorunum, hata: 'Bu tahsilatın makbuzu zaten kesilmiş.' }
+      adimlar.push({ tur: 'MAKBUZ_KESILDI', odemeId: o.id })
+      gorunum.push({ tur, baslik: 'Makbuz (SMM) kesildi', satirlar: [`${o.taksit?.taksitNo ?? ''}. taksit tahsilatı · ${tl(Number(o.tutar))}`, `Ödeme tarihi: ${trTarih(o.odemeTarihi.toISOString())}`] })
+      continue
+    }
+
     return { adimlar, gorunum, hata: `Bilinmeyen işlem türü: ${tur}` }
   }
   return { adimlar, gorunum }
@@ -480,7 +568,14 @@ export async function asistanOnizle(args: {
 
   for (let tur = 0; tur < 6; tur++) {
     const r = await claudeCagir({ system: sistemMetni(), messages, tools: ARACLAR })
-    const metin = r.content.filter((c): c is { type: 'text'; text: string } => c.type === 'text').map((c) => c.text).join('\n').trim()
+    const metin = r.content
+      .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
+      .map((c) => c.text)
+      .join('\n')
+      .replace(/\*\*(.+?)\*\*/g, '$1')
+      .replace(/^#+\s*/gm, '')
+      .replace(/^\s*[-*]\s+/gm, '• ')
+      .trim()
     const araclar = r.content.filter((c): c is Extract<ClaudeContent, { type: 'tool_use' }> => c.type === 'tool_use')
 
     const planAraci = araclar.find((t) => t.name === 'islem_plani')
@@ -544,7 +639,7 @@ export async function asistanUygula(args: {
   const { tenantId, userId, role, req } = args
 
   for (const a of plan.adimlar) {
-    const baslik = { MUVEKKIL_EKLE: 'Müvekkil', DOSYA_EKLE: 'Dosya', VEKALET_UCRETI: 'Vekalet ücreti', AVANS: 'Avans', RANDEVU_EKLE: 'Randevu' }[a.tur]
+    const baslik = { MUVEKKIL_EKLE: 'Müvekkil', DOSYA_EKLE: 'Dosya', VEKALET_UCRETI: 'Vekalet ücreti', AVANS: 'Avans', RANDEVU_EKLE: 'Randevu', TAHSILAT: 'Tahsilat', MAKBUZ_KESILDI: 'Makbuz' }[a.tur]
     if (hataOldu) {
       sonuclar.push({ baslik, durum: 'YAPILMADI', mesaj: 'Önceki adım başarısız olduğu için yapılmadı.' })
       continue
@@ -571,6 +666,12 @@ export async function asistanUygula(args: {
         if (!did) throw new AppError(400, 'Dosya bulunamadı.', 'ASISTAN_REF')
         await createKasaHareketi(tenantId, userId, role, did, createKasaHareketiBodySchema.parse(a.body), req)
         sonuclar.push({ baslik, durum: 'TAMAM', dosyaId: did })
+      } else if (a.tur === 'TAHSILAT') {
+        await createVekaletTaksitOdeme(tenantId, userId, role, a.taksitId, createVekaletTaksitOdemeBodySchema.parse(a.body), req)
+        sonuclar.push({ baslik, durum: 'TAMAM' })
+      } else if (a.tur === 'MAKBUZ_KESILDI') {
+        await markVekaletTaksitOdemeSmm(tenantId, userId, a.odemeId, req)
+        sonuclar.push({ baslik, durum: 'TAMAM' })
       } else if (a.tur === 'RANDEVU_EKLE') {
         const body = { ...a.body, muvekkilId: coz(a.muvekkil), dosyaId: coz(a.dosya) }
         await createRandevu(tenantId, userId, body, req)
