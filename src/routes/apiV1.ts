@@ -34,6 +34,7 @@ import { randevularRouter } from '../randevu/randevu.routes.js'
 import { kurlarRouter } from '../kurlar/kurlar.routes.js'
 import { finansKalemleriRouter } from '../finansKalemi/finansKalemi.routes.js'
 import { mobilSurumRouter } from '../mobil/mobilSurum.routes.js'
+import { asistanRouter } from '../asistan/asistan.routes.js'
 
 export const apiV1Router = Router()
 
@@ -69,6 +70,7 @@ apiV1Router.use('/users', usersRouter)
 apiV1Router.use('/license', licenseRouter)
 apiV1Router.use('/tenant', tenantRouter)
 apiV1Router.use('/finans-kalemleri', finansKalemleriRouter)
+apiV1Router.use('/asistan', asistanRouter)
 
 apiV1Router.get('/me', requireAuth, loadAuthContext, meHandler)
 

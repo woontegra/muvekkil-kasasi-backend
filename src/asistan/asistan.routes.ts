@@ -1,0 +1,68 @@
+import type { Request, Response, NextFunction } from 'express'
+import { Router } from 'express'
+import { z } from 'zod'
+import { requireAuth } from '../middleware/requireAuth.js'
+import { asistanYapilandirildiMi } from './asistanClaude.js'
+import { asistanAyarla, asistanDurum, asistanOnizle, asistanUygula } from './asistan.service.js'
+
+export const asistanRouter = Router()
+
+function asyncHandler(fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    void fn(req, res, next).catch(next)
+  }
+}
+
+asistanRouter.get(
+  '/durum',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const d = await asistanDurum(req.auth!.tenantId)
+    res.json({ ok: true, ...d, yapilandirildi: asistanYapilandirildiMi(), ayarlayabilir: req.auth!.role === 'BURO_SAHIBI' })
+  })
+)
+
+asistanRouter.post(
+  '/ayar',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { aktif } = z.object({ aktif: z.boolean() }).parse(req.body)
+    await asistanAyarla(req.auth!.tenantId, req.auth!.sub, req.auth!.role, aktif, req)
+    res.json({ ok: true, aktif })
+  })
+)
+
+const onizleSchema = z.object({
+  mesaj: z.string().trim().min(1, 'Bir şey yazın veya söyleyin.').max(2000),
+  gecmis: z
+    .array(z.object({ rol: z.enum(['kullanici', 'asistan']), metin: z.string().max(4000) }))
+    .max(20)
+    .default([]),
+  kaynak: z.enum(['web', 'mobil']).default('web'),
+  sesli: z.boolean().default(false)
+})
+
+asistanRouter.post(
+  '/onizle',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const body = onizleSchema.parse(req.body)
+    const r = await asistanOnizle({
+      tenantId: req.auth!.tenantId,
+      userId: req.auth!.sub,
+      role: req.auth!.role,
+      ...body
+    })
+    res.json({ ok: true, ...r })
+  })
+)
+
+asistanRouter.post(
+  '/uygula',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { planId } = z.object({ planId: z.string().uuid() }).parse(req.body)
+    const r = await asistanUygula({ tenantId: req.auth!.tenantId, userId: req.auth!.sub, role: req.auth!.role, planId, req })
+    res.json({ ok: true, ...r })
+  })
+)
