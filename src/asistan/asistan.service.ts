@@ -213,6 +213,7 @@ function sistemMetni(): string {
     'Tahsilat (ödeme alındı) için: muvekkil_ara → muvekkil_dosyalari → dosya_taksitleri ile taksit id bul, sonra TAHSILAT adımı. Tutar söylenmezse taksitin kalanı alınır. Ödeme tarihi söylenmezse bugündür (vade tarihi değil). Gelecek tarihli tahsilat girilemez.',
     'Yapamadıkların: silme, düzenleme (tutar/vade değiştirme), masraf girişi, lisans/ayar işlemleri, hukuki tavsiye. Bunlar istenirse kibarca programın ilgili ekranını kullanmalarını söyle.',
     'Cevaplarında markdown (**, #, tablo) KULLANMA; düz metin yaz. Liste gerekiyorsa satır başında "• " kullan.',
+    'Plana YALNIZ kullanıcının son mesajında istenen işleri koy. Önceki mesajlarda istenen işleri (yapılmış, reddedilmiş veya hata almış olsun) kullanıcı tekrar istemedikçe plana ekleme.',
     'Kayıt işlemlerini ASLA kendin yapmış gibi söyleme; yalnızca islem_plani aracıyla plan hazırla. Kullanıcı ekrandaki kartla onaylayacak.',
     'Var olan bir müvekkilden bahsediliyorsa önce muvekkil_ara ile bul ve id kullan; birden fazla eşleşme varsa hangisi olduğunu sor. Yeni müvekkil açılacaksa da aynı isimde biri var mı diye ara; varsa kullanıcıya sor.',
     'Zorunlu bilgi eksikse (müvekkil adı, dosya türü, tutar vb.) tahmin etme, tek soruda sor. Telefon/adres gibi isteğe bağlı bilgiler eksikse sorma.',
