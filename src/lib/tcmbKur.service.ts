@@ -1,4 +1,8 @@
 import { ParaBirimi, Prisma } from '@prisma/client'
+import http from 'node:http'
+import https from 'node:https'
+import tls from 'node:tls'
+import { X509Certificate } from 'node:crypto'
 import { roundMoney, roundRate } from './paraBirimi.js'
 
 const TCMB_HOST = 'www.tcmb.gov.tr'
@@ -223,32 +227,98 @@ function addDaysYmd(ymd: string, delta: number): string {
   return toYmd(d)
 }
 
-async function defaultFetch(url: string): Promise<string> {
-  assertTcmbUrl(url)
-  let lastErr: unknown
-  for (let i = 0; i <= MAX_RETRIES; i++) {
-    // Her denemenin kendi süresi var (eskiden tek sayaç tüm denemeleri birlikte kesiyordu).
-    const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS)
-    try {
-      const res = await fetch(url, {
-        signal: ctrl.signal,
+/**
+ * TCMB sunucusu SSL sertifika zincirini eksik gönderiyor (ara sertifika yok). Tarayıcılar bu eksiği
+ * kendisi tamamlar, Node.js tamamlamaz → "UNABLE_TO_VERIFY_LEAF_SIGNATURE". Güvenliği kapatmadan çözmek için:
+ * sertifikanın içinde yazan "CA Issuers" adresinden ara sertifikayı indirip doğrulamaya ekliyoruz (bir kez, bellekte).
+ */
+let tcmbAraSertifikalar: string[] = []
+
+function httpGetBuffer(url: string, ca?: string[]): Promise<{ status: number; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const lib = url.startsWith('https:') ? https : http
+    const req = lib.get(
+      url,
+      {
         headers: {
           Accept: 'application/xml,text/xml,*/*',
           // TCMB sitesi tarayıcı kimliği olmayan istekleri bazı sunuculardan reddedebiliyor.
           'User-Agent': 'Mozilla/5.0 (compatible; MuvekkilKasasi/1.0; +https://www.woontegra.com)'
-        }
-      })
+        },
+        ...(ca && ca.length ? { ca: [...tls.rootCertificates, ...ca] } : {}),
+        timeout: FETCH_TIMEOUT_MS
+      },
+      (res) => {
+        const parcalar: Buffer[] = []
+        res.on('data', (c: Buffer) => parcalar.push(c))
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(parcalar) }))
+        res.on('error', reject)
+      }
+    )
+    req.on('timeout', () => req.destroy(Object.assign(new Error('TCMB zaman aşımı'), { code: 'ETIMEDOUT' })))
+    req.on('error', reject)
+  })
+}
+
+async function tcmbAraSertifikaIndir(): Promise<string[]> {
+  const peer = await new Promise<tls.DetailedPeerCertificate | null>((resolve) => {
+    // Yalnız sertifikayı OKUMAK için bağlanılır; bu bağlantıdan veri alınmaz.
+    const s = tls.connect({ host: TCMB_HOST, port: 443, servername: TCMB_HOST, rejectUnauthorized: false }, () => {
+      const c = s.getPeerCertificate(true)
+      s.end()
+      resolve(c && c.raw ? c : null)
+    })
+    s.setTimeout(FETCH_TIMEOUT_MS, () => {
+      s.destroy()
+      resolve(null)
+    })
+    s.on('error', () => resolve(null))
+  })
+  if (!peer) return []
+  const info = peer.infoAccess as Record<string, string[]> | undefined
+  const urls = (info?.['CA Issuers - URI'] ?? []).filter((u) => /^https?:\/\//i.test(u))
+  const leaf = new X509Certificate(peer.raw)
+  for (const u of urls) {
+    try {
+      const r = await httpGetBuffer(u)
+      if (r.status !== 200) continue
+      const ara = new X509Certificate(r.body)
+      // Yalnız gerçekten bu sertifikayı imzalayan ara sertifikayı kabul et.
+      if (!leaf.checkIssued(ara)) continue
+      return [ara.toString()]
+    } catch {
+      continue
+    }
+  }
+  return []
+}
+
+function sertifikaZinciriHatasiMi(e: unknown): boolean {
+  const code = (e as { code?: string }).code
+  return code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' || code === 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'
+}
+
+async function defaultFetch(url: string): Promise<string> {
+  assertTcmbUrl(url)
+  let lastErr: unknown
+  for (let i = 0; i <= MAX_RETRIES; i++) {
+    try {
+      const res = await httpGetBuffer(url, tcmbAraSertifikalar)
       // 404: o gün bülten yok (hafta sonu/tatil) — tekrar denemeye gerek yok.
       if (res.status === 404) throw Object.assign(new Error('TCMB HTTP 404'), { kalici: true })
-      if (!res.ok) throw new Error(`TCMB HTTP ${res.status}`)
-      return await res.text()
+      if (res.status < 200 || res.status >= 300) throw new Error(`TCMB HTTP ${res.status}`)
+      return res.body.toString('utf8')
     } catch (e) {
       lastErr = e
       if ((e as { kalici?: boolean }).kalici) break
+      if (sertifikaZinciriHatasiMi(e)) {
+        if (tcmbAraSertifikalar.length === 0) {
+          tcmbAraSertifikalar = await tcmbAraSertifikaIndir()
+          if (tcmbAraSertifikalar.length) continue // ara sertifikayla hemen tekrar dene
+        }
+        throw Object.assign(e as Error, { agHatasi: true })
+      }
       if (i < MAX_RETRIES) await new Promise((r) => setTimeout(r, 300 * (i + 1)))
-    } finally {
-      clearTimeout(timer)
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('TCMB erişilemedi.')
@@ -332,13 +402,15 @@ async function fetchTcmbRatesUncached(
       return snap
     } catch (e) {
       lastError = e
+      // Sertifika/ağ hatası her tarih için aynıdır; 14 günü tek tek denemeye gerek yok.
+      if ((e as { agHatasi?: boolean }).agHatasi) break
       continue
     }
   }
 
   console.error(
     '[tcmb] Kur alınamadı:',
-    lastError instanceof Error ? `${lastError.name}: ${lastError.message}${(lastError as { cause?: { code?: string } }).cause?.code ? ` (${(lastError as { cause?: { code?: string } }).cause?.code})` : ''}` : lastError
+    lastError instanceof Error ? `${lastError.name}: ${lastError.message}${((lastError as { code?: string }).code ?? (lastError as { cause?: { code?: string } }).cause?.code) ? ` (${((lastError as { code?: string }).code ?? (lastError as { cause?: { code?: string } }).cause?.code)})` : ''}` : lastError
   )
   if (lastSuccessful) {
     const staleSnap: TcmbRatesSnapshot = {
