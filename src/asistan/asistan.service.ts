@@ -668,7 +668,17 @@ export async function asistanUygula(args: {
         await createKasaHareketi(tenantId, userId, role, did, createKasaHareketiBodySchema.parse(a.body), req)
         sonuclar.push({ baslik, durum: 'TAMAM', dosyaId: did })
       } else if (a.tur === 'TAHSILAT') {
+        const once = new Date(Date.now() - 1000)
         await createVekaletTaksitOdeme(tenantId, userId, role, a.taksitId, createVekaletTaksitOdemeBodySchema.parse(a.body), req)
+        // Program tahsilatı her zaman "makbuz kesilmedi" olarak açar; makbuz istendiyse ayrıca işaretlenir (ekrandaki akışla aynı).
+        if (a.body.smmKesildiMi === true) {
+          const yeni = await prisma.vekaletTaksitOdeme.findFirst({
+            where: { tenantId, taksitId: a.taksitId, createdById: userId, iptalAt: null, createdAt: { gte: once } },
+            orderBy: { createdAt: 'desc' },
+            select: { id: true }
+          })
+          if (yeni) await markVekaletTaksitOdemeSmm(tenantId, userId, yeni.id, req)
+        }
         sonuclar.push({ baslik, durum: 'TAMAM' })
       } else if (a.tur === 'MAKBUZ_KESILDI') {
         await markVekaletTaksitOdemeSmm(tenantId, userId, a.odemeId, req)
