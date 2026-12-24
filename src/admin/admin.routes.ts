@@ -8,6 +8,7 @@ import {
   adminOnaylaAsistanPaketTalebi,
   adminReddetAsistanPaketTalebi
 } from '../asistan/asistanKredi.service.js'
+import { adminAsistanKullanimOzeti } from './adminAsistanKullanim.service.js'
 import { z } from 'zod'
 import { serializeTenant } from '../auth/auth.service.js'
 import { requireAdminAuth } from '../middleware/requireAdminAuth.js'
@@ -470,6 +471,15 @@ adminRouter.post(
       adminNotu: body.adminNotu
     })
     res.json(out)
+  })
+)
+
+adminRouter.get(
+  '/asistan-kullanim',
+  requireAdminAuth,
+  platformStaff,
+  asyncHandler(async (_req, res) => {
+    res.json({ ok: true, ...(await adminAsistanKullanimOzeti()) })
   })
 )
 
