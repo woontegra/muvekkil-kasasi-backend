@@ -106,6 +106,13 @@ async function asistanKullanilabilirMi(tenantId: string, gerekenKredi: number): 
 const YAZAN_ROLLER: UserRole[] = [UserRole.BURO_SAHIBI, UserRole.AVUKAT_YONETICI, UserRole.KATIP_PERSONEL]
 const VEKALET_ROLLER: UserRole[] = [UserRole.BURO_SAHIBI, UserRole.AVUKAT_YONETICI]
 
+/** Sesle söylenen cep numarasında baştaki 0 düşerse ekler: "532 515 85 07" → "0532 515 85 07". */
+function telDuzelt(t: string): string {
+  const rakam = t.replace(/\D/g, '')
+  if (rakam.length === 10 && rakam.startsWith('5')) return `0${t.trim()}`
+  return t
+}
+
 function bugunIstanbul(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date())
 }
@@ -413,13 +420,13 @@ async function planHazirla(
         tur: str(a.muvekkilTuru) === 'TUZEL' ? 'TUZEL' : 'GERCEK',
         adSoyad: str(a.adSoyad),
         sirketUnvani: str(a.sirketUnvani) || null,
-        telefon: str(a.telefon),
+        telefon: telDuzelt(str(a.telefon)),
         eposta: str(a.eposta) || null,
         adres: str(a.adres) || null,
         not: str(a.not) || null,
         yetkiliAdSoyad: str(a.yetkiliAdSoyad),
         // Tüzel müvekkilde yetkili telefonu söylenmediyse verilen telefon yetkili telefonu sayılır.
-        yetkiliTelefon: str(a.yetkiliTelefon) || (str(a.muvekkilTuru) === 'TUZEL' ? str(a.telefon) : '')
+        yetkiliTelefon: telDuzelt(str(a.yetkiliTelefon) || (str(a.muvekkilTuru) === 'TUZEL' ? str(a.telefon) : ''))
       })
       if (!p.success) return { adimlar, gorunum, hata: `Müvekkil bilgisi: ${zodMesaj(p.error)}` }
       const ad = p.data.sirketUnvani || p.data.adSoyad

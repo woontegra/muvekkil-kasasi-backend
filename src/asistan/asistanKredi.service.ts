@@ -1,6 +1,6 @@
 /**
  * Kasa Asistanı kredi sistemi.
- *  - Her büroya lisans yılı başına 200 ücretsiz kredi (ilk kullanımda / yıl dönünce kendiliğinden eklenir).
+ *  - Her büroya lisans yılı başına 300 ücretsiz kredi (ilk kullanımda / yıl dönünce kendiliğinden eklenir).
  *  - 1 komut = 1 kredi, belge (fotoğraf/PDF) okutma = 2 kredi. Kredi, yapay zekâ cevap verdikten sonra düşer.
  *  - Ek kredi paketleri WhatsApp paketleri gibi satılır: talep → Havale/EFT → Platform Admin onayı.
  * Bakiye + hareket aynı transaction; dönem / ödeme idempotent.
@@ -11,7 +11,7 @@ import { prisma } from '../lib/prisma.js'
 import { AppError } from '../middleware/errorHandler.js'
 import { sendAdminAsistanPaketTalepEmail } from '../mail/mail.service.js'
 
-export const ASISTAN_YILLIK_UCRETSIZ_KREDI = 200 as const
+export const ASISTAN_YILLIK_UCRETSIZ_KREDI = 300 as const
 export const ASISTAN_KOMUT_KREDI = 1 as const
 export const ASISTAN_BELGE_KREDI = 2 as const
 export const ASISTAN_KREDI_DUSUK_ESIK = 20 as const
@@ -98,22 +98,32 @@ async function donemAnahtari(tenantId: string): Promise<string> {
   return `${bas.toISOString().slice(0, 10)}#${yil}`
 }
 
-/** Bu lisans yılının ücretsiz kredisi verilmemişse verir (idempotent). */
+/**
+ * Bu lisans yılının ücretsiz kredisini tamamlar (idempotent).
+ * Miktar sonradan artırılırsa (ör. 200 → 300), o yıl daha az almış büroya fark bir kez eklenir.
+ */
 async function yillikUcretsizKrediVer(tenantId: string): Promise<void> {
   const donemKey = await donemAnahtari(tenantId)
-  const var_ = await prisma.asistanKrediHareketi.findFirst({
-    where: { tenantId, tip: AsistanKrediHareketTipi.YILLIK_UCRETSIZ, donemKey },
-    select: { id: true }
+  const hedef = ASISTAN_YILLIK_UCRETSIZ_KREDI
+  const verilen = await prisma.asistanKrediHareketi.aggregate({
+    where: { tenantId, tip: AsistanKrediHareketTipi.YILLIK_UCRETSIZ, donemKey: { startsWith: donemKey } },
+    _sum: { miktar: true },
+    _count: true
   })
-  if (var_) return
+  const toplam = verilen._sum.miktar ?? 0
+  if (toplam >= hedef) return
+  const ilkMi = verilen._count === 0
   try {
     await prisma.$transaction((tx) =>
       hareketYaz(tx, {
         tenantId,
         tip: AsistanKrediHareketTipi.YILLIK_UCRETSIZ,
-        miktar: ASISTAN_YILLIK_UCRETSIZ_KREDI,
-        donemKey,
-        aciklama: `Lisans yılı ücretsiz asistan kredisi (${ASISTAN_YILLIK_UCRETSIZ_KREDI})`
+        miktar: hedef - toplam,
+        // İlk verişte dönem anahtarı; fark eklemesinde hedefe özel anahtar (aynı fark iki kez eklenmez).
+        donemKey: ilkMi ? donemKey : `${donemKey}#tamamla${hedef}`,
+        aciklama: ilkMi
+          ? `Lisans yılı ücretsiz asistan kredisi (${hedef})`
+          : `Ücretsiz asistan kredisi ${hedef}'e tamamlandı (+${hedef - toplam})`
       })
     )
   } catch (err) {
