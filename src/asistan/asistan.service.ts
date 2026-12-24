@@ -205,6 +205,8 @@ const ARACLAR: ClaudeTool[] = [
               muvekkilTuru: { type: 'string', enum: ['GERCEK', 'TUZEL'], description: 'MUVEKKIL_EKLE: kişi GERCEK, şirket TUZEL' },
               adSoyad: { type: 'string' },
               sirketUnvani: { type: 'string' },
+              yetkiliAdSoyad: { type: 'string', description: 'MUVEKKIL_EKLE TUZEL: şirket yetkilisinin adı soyadı (yetkili adı veya yetkili telefonundan biri zorunlu)' },
+              yetkiliTelefon: { type: 'string', description: 'MUVEKKIL_EKLE TUZEL: yetkilinin telefonu' },
               telefon: { type: 'string' },
               eposta: { type: 'string' },
               adres: { type: 'string' },
@@ -414,7 +416,10 @@ async function planHazirla(
         telefon: str(a.telefon),
         eposta: str(a.eposta) || null,
         adres: str(a.adres) || null,
-        not: str(a.not) || null
+        not: str(a.not) || null,
+        yetkiliAdSoyad: str(a.yetkiliAdSoyad),
+        // Tüzel müvekkilde yetkili telefonu söylenmediyse verilen telefon yetkili telefonu sayılır.
+        yetkiliTelefon: str(a.yetkiliTelefon) || (str(a.muvekkilTuru) === 'TUZEL' ? str(a.telefon) : '')
       })
       if (!p.success) return { adimlar, gorunum, hata: `Müvekkil bilgisi: ${zodMesaj(p.error)}` }
       const ad = p.data.sirketUnvani || p.data.adSoyad
@@ -425,7 +430,11 @@ async function planHazirla(
       gorunum.push({
         tur,
         baslik: 'Yeni müvekkil',
-        satirlar: [ad, [p.data.telefon, p.data.eposta, p.data.adres].filter(Boolean).join(' · ')].filter(Boolean)
+        satirlar: [
+          ad,
+          p.data.tur === 'TUZEL' && (p.data.yetkiliAdSoyad || p.data.yetkiliTelefon) ? `Yetkili: ${[p.data.yetkiliAdSoyad, p.data.yetkiliTelefon].filter(Boolean).join(' · ')}` : '',
+          [p.data.telefon, p.data.eposta, p.data.adres].filter(Boolean).join(' · ')
+        ].filter(Boolean)
       })
       continue
     }
