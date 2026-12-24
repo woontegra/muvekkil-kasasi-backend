@@ -39,7 +39,14 @@ const onizleSchema = z.object({
     .max(20)
     .default([]),
   kaynak: z.enum(['web', 'mobil']).default('web'),
-  sesli: z.boolean().default(false)
+  sesli: z.boolean().default(false),
+  /** Tek belge: JPEG/PNG/WEBP fotoğraf veya PDF, base64 (en fazla ~6 MB). Saklanmaz. */
+  ek: z
+    .object({
+      mediaType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']),
+      veri: z.string().min(16).max(8_000_000).regex(/^[A-Za-z0-9+/=]+$/, 'Geçersiz belge verisi.')
+    })
+    .nullish()
 })
 
 asistanRouter.post(

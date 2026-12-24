@@ -37,6 +37,8 @@ export function createApp(): express.Express {
   // Preferred public webhook path + legacy integrations path (HMAC raw body)
   app.use('/api/webhooks/whatsapp', whatsappRawBodyJson())
   app.use('/api/v1/integrations/whatsapp', whatsappRawBodyJson())
+  // Kasa Asistanı belge (fotoğraf/PDF) gönderebildiği için yalnız bu yolda daha büyük gövde kabul edilir.
+  app.use('/api/v1/asistan', express.json({ limit: '9mb' }))
   app.use(express.json({ limit: '1mb' }))
   app.use(cookieParser())
 
