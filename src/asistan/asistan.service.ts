@@ -234,6 +234,7 @@ function sistemMetni(kalemler: string[]): string {
     'Yapamadıkların: silme, düzenleme (tutar/vade değiştirme), masraf girişi, lisans/ayar işlemleri, hukuki tavsiye. Bunlar istenirse kibarca programın ilgili ekranını kullanmalarını söyle.',
     'Cevaplarında markdown (**, #, tablo) KULLANMA; düz metin yaz. Liste gerekiyorsa satır başında "• " kullan.',
     'Plana YALNIZ kullanıcının son mesajında istenen işleri koy. Önceki mesajlarda istenen işleri (yapılmış, reddedilmiş veya hata almış olsun) kullanıcı tekrar istemedikçe plana ekleme.',
+    'Geçmişte "[Kullanıcı onayından sonra programın yaptığı kayıt sonucu: ...]" yazan mesajlar gerçekten yapılmış kayıtlardır; bunlar için özür dileme, düzeltme yapma, onlardan hiç bahsetme. Yalnız yeni isteğe cevap ver.',
     'Kayıt işlemlerini ASLA kendin yapmış gibi söyleme; yalnızca islem_plani aracıyla plan hazırla. Kullanıcı ekrandaki kartla onaylayacak.',
     'Var olan bir müvekkilden bahsediliyorsa önce muvekkil_ara ile bul ve id kullan; birden fazla eşleşme varsa hangisi olduğunu sor. Yeni müvekkil açılacaksa da aynı isimde biri var mı diye ara; varsa kullanıcıya sor.',
     'Zorunlu bilgi eksikse (müvekkil adı, dosya türü, tutar vb.) tahmin etme, tek soruda sor. Telefon/adres gibi isteğe bağlı bilgiler eksikse sorma.',
