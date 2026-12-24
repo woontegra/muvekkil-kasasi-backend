@@ -7,6 +7,7 @@ import {
   buildPasswordResetUrl,
   getAdminNotificationEmail,
   getAdminWhatsAppPaketTalepleriUrl,
+  getFrontendBaseUrl,
   getMkLoginUrl,
   getMailFromAddress,
   getResolvedMailTransport
@@ -920,5 +921,61 @@ export async function sendAdminWhatsAppPaketTalepEmail(
     const msg = err instanceof Error ? err.message : String(err)
     console.error('[mail] Admin WhatsApp paket talep bildirimi FAILED —', msg)
     return { sent: false, error: msg, toMasked, subject }
+  }
+}
+
+/** Yeni Kasa Asistanı kredi paketi talebi → Platform Admin e-postası. Hata talebi bozmaz. */
+export async function sendAdminAsistanPaketTalepEmail(params: {
+  buroAdi: string
+  krediAdedi: number
+  fiyatTL: number
+  paymentReference: string
+  talepCreatedAt: string
+}): Promise<{ sent: boolean; error?: string }> {
+  const to = (getAdminNotificationEmail() || '').trim()
+  if (!to) {
+    console.warn('[mail] Admin asistan paket talep bildirimi atlandı — alıcı yok (ADMIN_NOTIFICATION_EMAIL)')
+    return { sent: false, error: 'admin_notification_email_missing' }
+  }
+  const reviewUrl = `${getFrontendBaseUrl().replace(/\/$/, '')}/admin/asistan-kredi-talepleri`
+  const subject = `Yeni Asistan Kredi Paketi Talebi – ${params.buroAdi} – ${params.krediAdedi.toLocaleString('tr-TR')} Kredi`
+  const satirlar = [
+    `Büro: ${params.buroAdi}`,
+    `Paket: ${params.krediAdedi.toLocaleString('tr-TR')} asistan kredisi`,
+    `Tutar: ${params.fiyatTL.toLocaleString('tr-TR')} TL (KDV dahil)`,
+    `Ödeme referansı: ${params.paymentReference}`,
+    `Talep tarihi: ${formatDateTimeTr(params.talepCreatedAt)}`,
+    '',
+    'Ödeme hesabınıza geçtikten sonra talebi onaylayın:',
+    reviewUrl
+  ]
+  const cfg = getResolvedMailTransport()
+  const tx = getTransporter()
+  const from = cfg.from ?? getMailFromAddress()
+  if (!tx || !from) {
+    if (allowMailDevConsoleFallback()) {
+      console.info('[DEV ONLY] Admin asistan paket talep mail (SMTP yok):', { subject })
+      return { sent: false, error: 'smtp_not_configured_dev' }
+    }
+    console.error('[mail] Admin asistan paket talep bildirimi FAILED — SMTP yapılandırılmamış')
+    return { sent: false, error: 'smtp_not_configured' }
+  }
+  const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  try {
+    await tx.sendMail({
+      from,
+      to,
+      subject,
+      text: satirlar.join('\n'),
+      html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6">${satirlar
+        .map((l) => (l === reviewUrl ? `<a href="${esc(l)}">Talepleri aç</a>` : esc(l)))
+        .join('<br>')}</div>`
+    })
+    console.info('[mail] Admin asistan paket talep bildirimi sent — recipient:', maskEmail(to))
+    return { sent: true }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    console.error('[mail] Admin asistan paket talep bildirimi FAILED —', msg)
+    return { sent: false, error: msg }
   }
 }

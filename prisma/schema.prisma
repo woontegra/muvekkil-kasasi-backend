@@ -90,6 +90,9 @@ model Tenant {
   whatsAppMesajKredisi   WhatsAppMesajKredisi?
   whatsAppMesajKrediHareketleri WhatsAppMesajKrediHareketi[]
   whatsAppMesajPaketTalepleri WhatsAppMesajPaketTalebi[]
+  asistanKredisi         AsistanKredisi?
+  asistanKrediHareketleri AsistanKrediHareketi[]
+  asistanPaketTalepleri  AsistanPaketTalebi[]
   refreshSessions            RefreshSession[]
   randevular                 Randevu[]
   bildirimPlanEntities       BildirimPlanEntity[]
@@ -1746,4 +1749,77 @@ model AdminAuditLog {
   @@index([adminId, createdAt])
   @@index([entityType, entityId])
   @@map("admin_audit_log")
+}
+
+/// Kasa Asistanı kredi cüzdanı (1 komut = 1 kredi, belge okutma = 2 kredi).
+model AsistanKredisi {
+  id        String   @id @default(uuid())
+  tenantId  String   @unique @map("tenant_id")
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  bakiye    Int      @default(0)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("asistan_kredisi")
+}
+
+enum AsistanKrediHareketTipi {
+  YILLIK_UCRETSIZ
+  PAKET_SATIN_ALMA
+  KULLANIM
+  MANUEL_DUZELTME
+}
+
+/// Immutable Kasa Asistanı kredi hareket defteri.
+model AsistanKrediHareketi {
+  id            String                  @id @default(uuid())
+  tenantId      String                  @map("tenant_id")
+  tenant        Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tip           AsistanKrediHareketTipi
+  /// + ekleme, − kullanım.
+  miktar        Int
+  oncekiBakiye  Int                     @map("onceki_bakiye")
+  sonrakiBakiye Int                     @map("sonraki_bakiye")
+  /// Paket talebi id — PAKET_SATIN_ALMA idempotency.
+  paymentId     String?                 @map("payment_id")
+  /// Lisans yılı anahtarı — YILLIK_UCRETSIZ idempotency.
+  donemKey      String?                 @map("donem_key")
+  userId        String?                 @map("user_id")
+  aciklama      String?
+  createdAt     DateTime                @default(now()) @map("created_at")
+
+  @@unique([tenantId, tip, donemKey])
+  @@unique([tenantId, tip, paymentId])
+  @@index([tenantId, createdAt])
+  @@map("asistan_kredi_hareketi")
+}
+
+enum AsistanPaketTalepDurum {
+  BEKLIYOR
+  ONAYLANDI
+  REDDEDILDI
+  IPTAL
+}
+
+/// Kasa Asistanı kredi paketi satın alma talebi (Havale/EFT + manuel admin onayı).
+model AsistanPaketTalebi {
+  id                String                 @id @default(uuid())
+  tenantId          String                 @map("tenant_id")
+  tenant            Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  packageId         String                 @map("package_id")
+  krediAdedi        Int                    @map("kredi_adedi")
+  fiyatTL           Int                    @map("fiyat_tl")
+  /// Havale/EFT açıklama referansı (ör. AS-20261224-1234).
+  paymentReference  String                 @unique @map("payment_reference")
+  durum             AsistanPaketTalepDurum @default(BEKLIYOR)
+  adminNotu         String?                @map("admin_notu")
+  createdByUserId   String?                @map("created_by_user_id")
+  approvedByAdminId String?                @map("resolved_by_admin_id")
+  approvedAt        DateTime?              @map("resolved_at")
+  createdAt         DateTime               @default(now()) @map("created_at")
+  updatedAt         DateTime               @updatedAt @map("updated_at")
+
+  @@index([tenantId, durum, createdAt])
+  @@index([durum, createdAt])
+  @@map("asistan_paket_talebi")
 }

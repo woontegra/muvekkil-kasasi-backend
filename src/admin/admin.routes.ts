@@ -1,6 +1,13 @@
 import type { Request, Response, NextFunction } from 'express'
 import { Router } from 'express'
-import { WhatsAppMesajPaketTalepDurum } from '@prisma/client'
+import { AsistanPaketTalepDurum, WhatsAppMesajPaketTalepDurum } from '@prisma/client'
+import { getRequestMeta } from '../auth/requestMeta.js'
+import { writeAdminAuditLog } from './adminAudit.service.js'
+import {
+  adminListAsistanPaketTalepleri,
+  adminOnaylaAsistanPaketTalebi,
+  adminReddetAsistanPaketTalebi
+} from '../asistan/asistanKredi.service.js'
 import { z } from 'zod'
 import { serializeTenant } from '../auth/auth.service.js'
 import { requireAdminAuth } from '../middleware/requireAdminAuth.js'
@@ -463,6 +470,66 @@ adminRouter.post(
       adminNotu: body.adminNotu
     })
     res.json(out)
+  })
+)
+
+adminRouter.get(
+  '/asistan-paket-talepleri',
+  requireAdminAuth,
+  platformStaff,
+  asyncHandler(async (req, res) => {
+    const durumRaw = typeof req.query.durum === 'string' ? req.query.durum : undefined
+    const durum =
+      durumRaw && Object.values(AsistanPaketTalepDurum).includes(durumRaw as AsistanPaketTalepDurum)
+        ? (durumRaw as AsistanPaketTalepDurum)
+        : undefined
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50))
+    const offset = Math.max(0, Number(req.query.offset) || 0)
+    res.json({ ok: true, ...(await adminListAsistanPaketTalepleri({ durum, limit, offset })) })
+  })
+)
+
+adminRouter.post(
+  '/asistan-paket-talepleri/:id/onayla',
+  requireAdminAuth,
+  platformStaff,
+  asyncHandler(async (req, res) => {
+    const id = z.string().uuid().parse(req.params.id)
+    const body = adminWhatsAppPaketTalepResolveSchema.parse(req.body ?? {})
+    const out = await adminOnaylaAsistanPaketTalebi({ talepId: id, adminId: req.adminAuth!.sub, adminNotu: body.adminNotu })
+    const meta = getRequestMeta(req)
+    await writeAdminAuditLog({
+      adminId: req.adminAuth!.sub,
+      action: 'ASISTAN_PAKET_TALEP_ONAYLANDI',
+      entityType: 'AsistanPaketTalebi',
+      entityId: id,
+      newValue: { tenantId: out.talep.tenantId, krediAdedi: out.talep.krediAdedi, fiyatTL: out.talep.fiyatTL, ...out.credit },
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent
+    }).catch((e) => console.error('[admin] asistan onay audit', e))
+    res.json({ ok: true, ...out })
+  })
+)
+
+adminRouter.post(
+  '/asistan-paket-talepleri/:id/reddet',
+  requireAdminAuth,
+  platformStaff,
+  asyncHandler(async (req, res) => {
+    const id = z.string().uuid().parse(req.params.id)
+    const body = adminWhatsAppPaketTalepResolveSchema.parse(req.body ?? {})
+    const talep = await adminReddetAsistanPaketTalebi({ talepId: id, adminId: req.adminAuth!.sub, adminNotu: body.adminNotu })
+    const meta = getRequestMeta(req)
+    await writeAdminAuditLog({
+      adminId: req.adminAuth!.sub,
+      action: 'ASISTAN_PAKET_TALEP_REDDEDILDI',
+      entityType: 'AsistanPaketTalebi',
+      entityId: id,
+      newValue: { tenantId: talep.tenantId, adminNotu: body.adminNotu ?? null },
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent
+    }).catch((e) => console.error('[admin] asistan red audit', e))
+    res.json({ ok: true, talep })
   })
 )
 

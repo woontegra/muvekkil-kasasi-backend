@@ -4,6 +4,8 @@ import { z } from 'zod'
 import { requireAuth } from '../middleware/requireAuth.js'
 import { asistanYapilandirildiMi } from './asistanClaude.js'
 import { asistanAyarla, asistanDurum, asistanOnizle, asistanUygula } from './asistan.service.js'
+import { asistanKrediOzet, createAsistanPaketTalebi, listAsistanPaketTalepleri } from './asistanKredi.service.js'
+import { AppError } from '../middleware/errorHandler.js'
 
 export const asistanRouter = Router()
 
@@ -71,5 +73,46 @@ asistanRouter.post(
     const { planId } = z.object({ planId: z.string().uuid() }).parse(req.body)
     const r = await asistanUygula({ tenantId: req.auth!.tenantId, userId: req.auth!.sub, role: req.auth!.role, planId, req })
     res.json({ ok: true, ...r })
+  })
+)
+
+// ---------------------------------------------------------------- kredi
+
+asistanRouter.get(
+  '/kredi',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const ozet = await asistanKrediOzet(req.auth!.tenantId)
+    const r = req.auth!.role
+    res.json({ ok: true, ...ozet, satinAlabilir: r === 'BURO_SAHIBI' || r === 'AVUKAT_YONETICI' })
+  })
+)
+
+asistanRouter.get(
+  '/kredi/talepler',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    res.json({ ok: true, items: await listAsistanPaketTalepleri(req.auth!.tenantId) })
+  })
+)
+
+asistanRouter.post(
+  '/kredi/talepler',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const r = req.auth!.role
+    if (r !== 'BURO_SAHIBI' && r !== 'AVUKAT_YONETICI') {
+      throw new AppError(403, 'Kredi paketini büro sahibi veya yönetici avukat alabilir.', 'FORBIDDEN')
+    }
+    const { packageId } = z.object({ packageId: z.string().trim().min(1).max(64) }).strict().parse(req.body ?? {})
+    const { talep, alreadyExists } = await createAsistanPaketTalebi({ tenantId: req.auth!.tenantId, userId: req.auth!.sub, packageId })
+    res.status(alreadyExists ? 200 : 201).json({
+      ok: true,
+      talep,
+      alreadyExists,
+      message: alreadyExists
+        ? 'Bu paket için bekleyen talebiniz zaten var.'
+        : 'Satın alma talebiniz oluşturuldu. Ödemeniz onaylanınca krediler hesabınıza eklenecek.'
+    })
   })
 )

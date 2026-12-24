@@ -29,6 +29,15 @@ import { createRandevuBodySchema } from '../randevu/randevu.schemas.js'
 import { createOfisKasaHareketiBodySchema } from '../ofisKasa/ofisKasa.schemas.js'
 import { createOfisKasaHareketi } from '../ofisKasa/ofisKasa.service.js'
 import { createRandevu } from '../randevu/randevu.service.js'
+import {
+  ASISTAN_BELGE_KREDI,
+  ASISTAN_KOMUT_KREDI,
+  ASISTAN_YILLIK_UCRETSIZ_KREDI,
+  asistanIslemKredisi,
+  asistanKrediBakiye,
+  asistanKrediDus,
+  asistanKrediYeterliMi
+} from './asistanKredi.service.js'
 
 // ---------------------------------------------------------------- ayar / kullanım (audit_log ile, tablo eklemeden)
 
@@ -41,26 +50,28 @@ export const ASISTAN_KVKK_METNI =
   'Veritabanınızın tamamı gönderilmez; yalnızca komutunuz ve komutu anlamak için gereken kısa bilgiler (örneğin aranan müvekkilin adı) gönderilir. ' +
   'Belgeler okunduktan sonra saklanmaz. Sağlayıcı bu verileri yapay zekâ eğitiminde kullanmaz. Asistanı açarak bu aktarımı kabul etmiş olursunuz; dilediğiniz zaman kapatabilirsiniz.'
 
-function aylikLimit(): number {
-  const n = Number(process.env.ASISTAN_AYLIK_LIMIT)
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 300
-}
-
-function ayBaslangici(): Date {
-  const d = new Date()
-  return new Date(d.getFullYear(), d.getMonth(), 1)
-}
-
-export async function asistanDurum(tenantId: string): Promise<{ aktif: boolean; buAy: number; limit: number; kvkkMetni: string }> {
+export async function asistanDurum(tenantId: string): Promise<{
+  aktif: boolean
+  kalanKredi: number
+  komutKredi: number
+  belgeKredi: number
+  yillikUcretsizKredi: number
+  kvkkMetni: string
+}> {
   const son = await prisma.auditLog.findFirst({
     where: { tenantId, action: { in: [AKSIYON_AC, AKSIYON_KAPA] } },
     orderBy: { createdAt: 'desc' },
     select: { action: true }
   })
-  const buAy = await prisma.auditLog.count({
-    where: { tenantId, action: AKSIYON_KOMUT, createdAt: { gte: ayBaslangici() } }
-  })
-  return { aktif: son?.action === AKSIYON_AC, buAy, limit: aylikLimit(), kvkkMetni: ASISTAN_KVKK_METNI }
+  const kalanKredi = await asistanKrediBakiye(tenantId)
+  return {
+    aktif: son?.action === AKSIYON_AC,
+    kalanKredi,
+    komutKredi: ASISTAN_KOMUT_KREDI,
+    belgeKredi: ASISTAN_BELGE_KREDI,
+    yillikUcretsizKredi: ASISTAN_YILLIK_UCRETSIZ_KREDI,
+    kvkkMetni: ASISTAN_KVKK_METNI
+  }
 }
 
 export async function asistanAyarla(tenantId: string, userId: string, role: UserRole, aktif: boolean, req: Request): Promise<void> {
@@ -78,14 +89,16 @@ export async function asistanAyarla(tenantId: string, userId: string, role: User
   })
 }
 
-async function asistanKullanilabilirMi(tenantId: string): Promise<void> {
-  const d = await asistanDurum(tenantId)
-  if (!d.aktif) {
+async function asistanKullanilabilirMi(tenantId: string, gerekenKredi: number): Promise<void> {
+  const son = await prisma.auditLog.findFirst({
+    where: { tenantId, action: { in: [AKSIYON_AC, AKSIYON_KAPA] } },
+    orderBy: { createdAt: 'desc' },
+    select: { action: true }
+  })
+  if (son?.action !== AKSIYON_AC) {
     throw new AppError(403, 'Kasa Asistanı bu büro için açık değil. Büro sahibi Ayarlar’dan açabilir.', 'ASISTAN_KAPALI')
   }
-  if (d.buAy >= d.limit) {
-    throw new AppError(429, 'Bu ayki asistan kullanım hakkınız doldu.', 'ASISTAN_LIMIT')
-  }
+  await asistanKrediYeterliMi(tenantId, gerekenKredi)
 }
 
 // ---------------------------------------------------------------- yardımcılar
@@ -659,8 +672,9 @@ export async function asistanOnizle(args: {
   kaynak: 'web' | 'mobil'
   sesli: boolean
   ek?: { mediaType: string; veri: string } | null
-}): Promise<{ cevap: string; plan: { id: string; adimlar: PlanGorunum[] } | null }> {
-  await asistanKullanilabilirMi(args.tenantId)
+}): Promise<{ cevap: string; plan: { id: string; adimlar: PlanGorunum[] } | null; kalanKredi: number }> {
+  const gerekenKredi = asistanIslemKredisi(Boolean(args.ek))
+  await asistanKullanilabilirMi(args.tenantId, gerekenKredi)
   planlariTemizle()
 
   await writeAuditLog({
@@ -695,8 +709,12 @@ export async function asistanOnizle(args: {
   }
   const sistem = sistemMetni((await giderKalemleri(args.tenantId)).map((k) => k.ad))
 
+  // Kredi yalnız yapay zekâ en az bir kez cevap verdiyse düşer (bağlantı hatasında düşmez).
+  let cevapAlindi = false
+  const sonuc = await (async (): Promise<{ cevap: string; plan: { id: string; adimlar: PlanGorunum[] } | null }> => {
   for (let tur = 0; tur < 6; tur++) {
     const r = await claudeCagir({ system: sistem, messages, tools: ARACLAR })
+    cevapAlindi = true
     const metin = r.content
       .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
       .map((c) => c.text)
@@ -741,6 +759,20 @@ export async function asistanOnizle(args: {
     messages.push({ role: 'user', content: sonuclar })
   }
   return { cevap: 'Bu isteği tamamlayamadım. Lütfen daha kısa adımlarla tekrar deneyin.', plan: null }
+  })().finally(async () => {
+    if (!cevapAlindi) return
+    try {
+      await asistanKrediDus({
+        tenantId: args.tenantId,
+        userId: args.userId,
+        miktar: gerekenKredi,
+        aciklama: args.ek ? 'Asistan belge okutma' : 'Asistan komutu'
+      })
+    } catch (e) {
+      console.error('[asistan] kredi düşülemedi', e instanceof Error ? e.message : e)
+    }
+  })
+  return { ...sonuc, kalanKredi: await asistanKrediBakiye(args.tenantId) }
 }
 
 // ---------------------------------------------------------------- uygula
