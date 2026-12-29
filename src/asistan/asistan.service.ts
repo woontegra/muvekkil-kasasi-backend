@@ -484,6 +484,8 @@ async function planHazirla(
   const gorunum: PlanGorunum[] = []
   const refler = new Map<string, 'MUVEKKIL' | 'DOSYA'>()
   const refAd = new Map<string, string>()
+  /** Yeni açılan dosyanın müvekkil adı (onay kartında gösterilir). */
+  const refMuvekkil = new Map<string, string>()
 
   const muvekkilBagla = async (a: Record<string, unknown>): Promise<{ ref?: string; id?: string; ad: string } | string> => {
     const ref = str(a.muvekkilRef)
@@ -493,13 +495,13 @@ async function planHazirla(
     const m = z.string().uuid().safeParse(id).success ? await prisma.muvekkil.findFirst({ where: { id, tenantId }, select: { id: true, adSoyad: true, sirketUnvani: true } }) : null
     return m ? { id: m.id, ad: m.sirketUnvani || m.adSoyad } : 'Müvekkil bulunamadı.'
   }
-  const dosyaBagla = async (a: Record<string, unknown>): Promise<{ ref?: string; id?: string; ad: string } | string> => {
+  const dosyaBagla = async (a: Record<string, unknown>): Promise<{ ref?: string; id?: string; ad: string; muvekkil: string } | string> => {
     const ref = str(a.dosyaRef)
-    if (ref) return refler.get(ref) === 'DOSYA' ? { ref, ad: refAd.get(ref) ?? '' } : `Dosya bağlantısı bulunamadı (${ref}).`
+    if (ref) return refler.get(ref) === 'DOSYA' ? { ref, ad: refAd.get(ref) ?? '', muvekkil: refMuvekkil.get(ref) ?? '' } : `Dosya bağlantısı bulunamadı (${ref}).`
     const id = str(a.dosyaId)
     if (!id) return 'Hangi dosya olduğu belirtilmedi.'
-    const d = z.string().uuid().safeParse(id).success ? await prisma.dosya.findFirst({ where: { id, tenantId }, select: { id: true, konuBasligi: true } }) : null
-    return d ? { id: d.id, ad: d.konuBasligi } : 'Dosya bulunamadı.'
+    const d = z.string().uuid().safeParse(id).success ? await prisma.dosya.findFirst({ where: { id, tenantId }, select: { id: true, konuBasligi: true, muvekkil: { select: { adSoyad: true, sirketUnvani: true } } } }) : null
+    return d ? { id: d.id, ad: d.konuBasligi, muvekkil: d.muvekkil.sirketUnvani || d.muvekkil.adSoyad } : 'Dosya bulunamadı.'
   }
 
   for (const a of hamAdimlar) {
@@ -551,7 +553,7 @@ async function planHazirla(
       })
       if (!p.success) return { adimlar, gorunum, hata: `Dosya bilgisi: ${zodMesaj(p.error)}` }
       const ref = str(a.ref) || undefined
-      if (ref) { refler.set(ref, 'DOSYA'); refAd.set(ref, p.data.konuBasligi) }
+      if (ref) { refler.set(ref, 'DOSYA'); refAd.set(ref, p.data.konuBasligi); refMuvekkil.set(ref, mu.ad) }
       adimlar.push({ tur: 'DOSYA_EKLE', ref, muvekkil: { ref: mu.ref, id: mu.id }, body: p.data })
       const turAd = { DAVA: 'Dava', ICRA: 'İcra', DANISMANLIK: 'Danışmanlık', DIGER: 'Diğer' }[p.data.dosyaTuru]
       gorunum.push({
@@ -593,7 +595,7 @@ async function planHazirla(
               ? `${tl(tutarlar[0], pb)} — ${tarihler.length > 4 ? `${tarihler[0]} … ${tarihler[tarihler.length - 1]}` : tarihler.join(', ')}`
               : satirlar.map((s) => `${tl(s.tutar, pb)} (${trTarih(s.vadeTarihi)})`).join(', ')
             : `Vade: ${tarihler[0]}`,
-          ds.ad ? `Dosya: ${ds.ad}` : ''
+          ds.muvekkil ? `Müvekkil: ${ds.muvekkil}` : '', ds.ad ? `Dosya: ${ds.ad}` : ''
         ].filter(Boolean)
       })
       continue
@@ -609,22 +611,27 @@ async function planHazirla(
       if (!p.success) return { adimlar, gorunum, hata: `Avans: ${zodMesaj(p.error)}` }
       adimlar.push({ tur: 'AVANS', dosya: { ref: ds.ref, id: ds.id }, body })
       const yontem = { NAKIT: 'nakit', BANKA: 'banka', KREDI_KARTI: 'kredi kartı', DIGER: '' }[body.odemeYontemi as 'NAKIT'] ?? ''
-      gorunum.push({ tur, baslik: 'Avans', satirlar: [`${tl(body.tutar)} ${yontem}`.trim(), tarih === bugunIstanbul() ? 'Bugün' : trTarih(tarih), ds.ad ? `Dosya: ${ds.ad}` : ''].filter(Boolean) })
+      gorunum.push({ tur, baslik: 'Avans', satirlar: [`${tl(body.tutar)} ${yontem}`.trim(), tarih === bugunIstanbul() ? 'Bugün' : trTarih(tarih), ds.muvekkil ? `Müvekkil: ${ds.muvekkil}` : '', ds.ad ? `Dosya: ${ds.ad}` : ''].filter(Boolean) })
       continue
     }
 
     if (tur === 'RANDEVU_EKLE') {
       let mu: { ref?: string; id?: string } | null = null
       let ds: { ref?: string; id?: string } | null = null
+      let muvekkilAdi = ''
+      let dosyaAdi = ''
       if (str(a.muvekkilRef) || str(a.muvekkilId)) {
         const r = await muvekkilBagla(a)
         if (typeof r === 'string') return { adimlar, gorunum, hata: r }
         mu = { ref: r.ref, id: r.id }
+        muvekkilAdi = r.ad
       }
       if (str(a.dosyaRef) || str(a.dosyaId)) {
         const r = await dosyaBagla(a)
         if (typeof r === 'string') return { adimlar, gorunum, hata: r }
         ds = { ref: r.ref, id: r.id }
+        dosyaAdi = r.ad
+        muvekkilAdi = muvekkilAdi || r.muvekkil
       }
       const bas = str(a.baslangic)
       if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(bas)) return { adimlar, gorunum, hata: 'Randevu tarihi/saati anlaşılamadı.' }
@@ -642,7 +649,7 @@ async function planHazirla(
       })
       if (!p.success) return { adimlar, gorunum, hata: `Randevu: ${zodMesaj(p.error)}` }
       adimlar.push({ tur: 'RANDEVU_EKLE', muvekkil: mu, dosya: ds, body: p.data })
-      gorunum.push({ tur, baslik: 'Randevu', satirlar: [p.data.baslik, `${trTarih(bas)} ${bas.slice(11, 16)} · ${sure} dk`, p.data.konum ?? ''].filter(Boolean) })
+      gorunum.push({ tur, baslik: 'Randevu', satirlar: [p.data.baslik, `${trTarih(bas)} ${bas.slice(11, 16)} · ${sure} dk`, p.data.konum ?? '', muvekkilAdi ? `Müvekkil: ${muvekkilAdi}` : '', dosyaAdi ? `Dosya: ${dosyaAdi}` : ''].filter(Boolean) })
       continue
     }
 
@@ -651,7 +658,7 @@ async function planHazirla(
       const t = z.string().uuid().safeParse(taksitId).success
         ? await prisma.vekaletTaksiti.findFirst({
             where: { id: taksitId, tenantId },
-            include: { odemeler: { where: { iptalAt: null }, select: { tutar: true } }, vekaletUcreti: { select: { paraBirimi: true, dosya: { select: { konuBasligi: true } } } } }
+            include: { odemeler: { where: { iptalAt: null }, select: { tutar: true } }, vekaletUcreti: { select: { paraBirimi: true, dosya: { select: { konuBasligi: true, muvekkil: { select: { adSoyad: true, sirketUnvani: true } } } } } } }
           })
         : null
       if (!t) return { adimlar, gorunum, hata: 'Taksit bulunamadı (önce dosya_taksitleri ile taksit kodunu al).' }
@@ -670,6 +677,7 @@ async function planHazirla(
       if (!p.success) return { adimlar, gorunum, hata: `Tahsilat: ${zodMesaj(p.error)}` }
       adimlar.push({ tur: 'TAHSILAT', taksitId: t.id, body })
       const yontem = { NAKIT: 'nakit', BANKA: 'banka', KREDI_KARTI: 'kredi kartı', DIGER: '' }[body.odemeYontemi as 'NAKIT'] ?? ''
+      const tahsilatMuvekkil = t.vekaletUcreti?.dosya?.muvekkil
       gorunum.push({
         tur,
         baslik: 'Tahsilat',
@@ -677,6 +685,7 @@ async function planHazirla(
           `${tl(tutar, pb)} ${yontem}`.trim() + (tutar < kalan ? ` (kısmi, kalan ${tl(Math.round((kalan - tutar) * 100) / 100, pb)})` : ''),
           `${t.taksitNo}. taksit (vade ${trTarih(t.vadeTarihi.toISOString())}) · ödeme ${tarih === bugunIstanbul() ? 'bugün' : trTarih(tarih)}`,
           body.smmKesildiMi ? 'Makbuz (SMM) kesildi olarak işaretlenecek' : 'Makbuz: kesilmedi',
+          tahsilatMuvekkil ? `Müvekkil: ${tahsilatMuvekkil.sirketUnvani || tahsilatMuvekkil.adSoyad}` : '',
           t.vekaletUcreti?.dosya?.konuBasligi ? `Dosya: ${t.vekaletUcreti.dosya.konuBasligi}` : ''
         ].filter(Boolean)
       })
@@ -712,7 +721,7 @@ async function planHazirla(
       gorunum.push({
         tur,
         baslik: `Masraf · ${kalem.ad}`,
-        satirlar: [tl(Number(body.tutar)), tarih === bugunIstanbul() ? 'Bugün' : trTarih(tarih), str(a.aciklama), ds.ad ? `Dosya: ${ds.ad}` : ''].filter(Boolean)
+        satirlar: [tl(Number(body.tutar)), tarih === bugunIstanbul() ? 'Bugün' : trTarih(tarih), str(a.aciklama), ds.muvekkil ? `Müvekkil: ${ds.muvekkil}` : '', ds.ad ? `Dosya: ${ds.ad}` : ''].filter(Boolean)
       })
       continue
     }
@@ -753,13 +762,23 @@ async function planHazirla(
       const o = z.string().uuid().safeParse(odemeId).success
         ? await prisma.vekaletTaksitOdeme.findFirst({
             where: { id: odemeId, tenantId, iptalAt: null },
-            select: { id: true, tutar: true, smmKesildiMi: true, odemeTarihi: true, taksit: { select: { taksitNo: true } } }
+            select: { id: true, tutar: true, smmKesildiMi: true, odemeTarihi: true, taksit: { select: { taksitNo: true, vekaletUcreti: { select: { dosya: { select: { konuBasligi: true, muvekkil: { select: { adSoyad: true, sirketUnvani: true } } } } } } } } }
           })
         : null
       if (!o) return { adimlar, gorunum, hata: 'Tahsilat kaydı bulunamadı.' }
       if (o.smmKesildiMi) return { adimlar, gorunum, hata: 'Bu tahsilatın makbuzu zaten kesilmiş.' }
       adimlar.push({ tur: 'MAKBUZ_KESILDI', odemeId: o.id })
-      gorunum.push({ tur, baslik: 'Makbuz (SMM) kesildi', satirlar: [`${o.taksit?.taksitNo ?? ''}. taksit tahsilatı · ${tl(Number(o.tutar))}`, `Ödeme tarihi: ${trTarih(o.odemeTarihi.toISOString())}`] })
+      const od = o.taksit?.vekaletUcreti?.dosya
+      gorunum.push({
+        tur,
+        baslik: 'Makbuz (SMM) kesildi',
+        satirlar: [
+          `${o.taksit?.taksitNo ?? ''}. taksit tahsilatı · ${tl(Number(o.tutar))}`,
+          `Ödeme tarihi: ${trTarih(o.odemeTarihi.toISOString())}`,
+          od?.muvekkil ? `Müvekkil: ${od.muvekkil.sirketUnvani || od.muvekkil.adSoyad}` : '',
+          od?.konuBasligi ? `Dosya: ${od.konuBasligi}` : ''
+        ].filter(Boolean)
+      })
       continue
     }
 
