@@ -62,7 +62,7 @@ export const ASISTAN_KVKK_METNI =
   'Müvekkillerinizin ve üçüncü kişilerin verileri bakımından veri sorumlusu büronuzdur. ' +
   'Asistanı açarak bu bilgilendirmeyi okuduğunuzu ve kurallara uyacağınızı onaylarsınız. Büro sahibi asistanı dilediği zaman kapatabilir.'
 
-async function asistanAcikMi(tenantId: string): Promise<{ aktif: boolean; guncellendi: boolean }> {
+async function asistanAcikMi(tenantId: string): Promise<{ aktif: boolean; guncellendi: boolean; kapatildi: boolean }> {
   const son = await prisma.auditLog.findFirst({
     where: { tenantId, action: { in: [AKSIYON_AC, AKSIYON_KAPA] } },
     orderBy: { createdAt: 'desc' },
@@ -70,12 +70,17 @@ async function asistanAcikMi(tenantId: string): Promise<{ aktif: boolean; guncel
   })
   const acildi = son?.action === AKSIYON_AC
   const surum = Number((son?.meta as { metinSurum?: unknown } | null)?.metinSurum ?? 1)
-  return { aktif: acildi && surum === ASISTAN_METIN_SURUM, guncellendi: acildi && surum !== ASISTAN_METIN_SURUM }
+  return {
+    aktif: acildi && surum === ASISTAN_METIN_SURUM,
+    guncellendi: acildi && surum !== ASISTAN_METIN_SURUM,
+    kapatildi: son?.action === AKSIYON_KAPA
+  }
 }
 
 export async function asistanDurum(tenantId: string): Promise<{
   aktif: boolean
   guncellendi: boolean
+  kapatildi: boolean
   kalanKredi: number
   komutKredi: number
   belgeKredi: number
