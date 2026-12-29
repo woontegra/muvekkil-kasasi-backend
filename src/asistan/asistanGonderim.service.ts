@@ -9,6 +9,8 @@ import { writeAuditLog } from '../audit/audit.service.js'
 import type { ClaudeMessage } from './asistanClaude.js'
 
 export const AKSIYON_GONDERIM = 'ASISTAN_GONDERIM'
+/** Silme işleminin kaydı (ne zaman, kaç kayıt; içerik yok). Silinmez. */
+export const AKSIYON_GONDERIM_SILINDI = 'ASISTAN_GONDERIM_SILINDI'
 export const GONDERIM_SAKLAMA_GUN = 365
 
 export type GizlenenSayilari = Record<string, number>
@@ -118,9 +120,9 @@ export async function gonderimListesi(a: {
 export async function adminGonderimListesi(a: {
   limit: number
   offset: number
-}): Promise<{ toplam: number; items: AdminGonderimSatiri[] }> {
+}): Promise<{ toplam: number; items: AdminGonderimSatiri[]; silmeler: { tarih: string; adet: number }[] }> {
   const where: Prisma.AuditLogWhereInput = { action: AKSIYON_GONDERIM, tenantId: { not: null } }
-  const [toplam, rows] = await Promise.all([
+  const [toplam, rows, silmeler] = await Promise.all([
     prisma.auditLog.count({ where }),
     prisma.auditLog.findMany({
       where,
@@ -135,10 +137,17 @@ export async function adminGonderimListesi(a: {
         user: { select: { adSoyad: true } },
         tenant: { select: { buroAdi: true, musteriNo: true } }
       }
+    }),
+    prisma.auditLog.findMany({
+      where: { action: AKSIYON_GONDERIM_SILINDI },
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+      select: { createdAt: true, meta: true }
     })
   ])
   return {
     toplam,
+    silmeler: silmeler.map((r) => ({ tarih: r.createdAt.toISOString(), adet: Number((r.meta as { adet?: number } | null)?.adet ?? 0) })),
     items: rows.map((r) => ({
       ...satir(r),
       tenantId: r.tenantId,
@@ -154,5 +163,8 @@ export async function suresiDolanGonderimleriSil(simdi = new Date()): Promise<nu
   const r = await prisma.auditLog.deleteMany({
     where: { action: AKSIYON_GONDERIM, OR: [{ createdAt: { lt: sinir } }, { tenantId: null }] }
   })
+  if (r.count > 0) {
+    await writeAuditLog({ action: AKSIYON_GONDERIM_SILINDI, entityType: 'ASISTAN', meta: { adet: r.count, sinirTarihi: sinir.toISOString(), saklamaGun: GONDERIM_SAKLAMA_GUN } })
+  }
   return r.count
 }

@@ -316,3 +316,17 @@ export class Maske {
     return d.length === 1 ? this.dosyaKodu(d[0]!) : this.kod('DOSYANO', no, no)
   }
 }
+
+/**
+ * "X diye müvekkil oluştur", "yeni müvekkil: X" gibi istekler. Ad henüz kayıtlı olmadığı için maskelenemez;
+ * bu komutlar yapay zekâya hiç gönderilmez, kullanıcı Müvekkiller ekranına yönlendirilir.
+ */
+export function yeniMuvekkilIstegiMi(metin: string): boolean {
+  const s = metin
+    .toLocaleLowerCase('tr-TR')
+    .replace(/[üûıîşçöğâ]/g, (h) => ({ ü: 'u', û: 'u', ı: 'i', î: 'i', ş: 's', ç: 'c', ö: 'o', ğ: 'g', â: 'a' })[h] ?? h)
+    .replace(/[^a-z0-9]+/g, ' ')
+  const kisi = '(?:muvekkil|musteri)[a-z]*'
+  const eylem = '(?:ekle|olustur|kaydet|kayd|yarat|tanimla|yap\\b|(?:ac|gir)(?:in|ar|er|alim|elim|sana|sene|ar misin|er misin)?\\b)'
+  return new RegExp(`\\byeni (?:bir )?${kisi}|\\b${kisi} (?:olarak |listesine |listeme |kaydi )?${eylem}|\\b(?:olustur|yarat|tanimla)[a-z]* (?:bir )?${kisi}|\\b(?:ekle|kaydet)[a-z]* bir ${kisi}`).test(s)
+}

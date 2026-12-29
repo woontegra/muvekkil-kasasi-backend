@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Maske, type MaskeMuvekkil } from './asistanMaske.js'
+import { Maske, yeniMuvekkilIstegiMi, type MaskeMuvekkil } from './asistanMaske.js'
 
 const m = (id: string, ad: string, tel = '', diger: string[] = []): MaskeMuvekkil => ({ id, gorunen: ad, adlar: [ad, ...diger], telefonlar: [tel] })
 const yeni = () =>
@@ -100,4 +100,28 @@ test('kodlar geri çevrilir, sahte ve yanlış türde kod çözülmez', () => {
   assert.equal(k.idCoz('DOSYA', '[MUVEKKIL_1]'), '')
   assert.equal(k.idCoz('MUVEKKIL', '[MUVEKKIL_9]'), '')
   assert.doesNotMatch(giden('[MUVEKKIL_1] dosyasını göster'), /MUVEKKIL_1/)
+})
+
+test('yeni müvekkil isteği tanınır, olağan komutlar takılmaz', () => {
+  for (const m of [
+    'serdar topal diye müvekkil oluştur',
+    'Zülküf Karabacak diye müvekkil oluştur',
+    'yeni müvekkil: Topal İnşaat Ltd. Şti.',
+    'müvekkil oluştur adı zülküf karabacak',
+    'MÜVEKKİL EKLE zülküf',
+    'zülküf karabacağı müvekkil olarak kaydet',
+    'Zülküf Karabacak adında müvekkil açar mısın',
+    'yeni müşteri ekle Topal İnşaat'
+  ])
+    assert.equal(yeniMuvekkilIstegiMi(m), true, m)
+  for (const m of [
+    'Hakan D. dosyasına 500 TL harç masrafı ekle',
+    'müvekkil Hakan için dava dosyası aç',
+    'müvekkilim Hakan 1000 TL ödedi, kaydet',
+    'Hakan için yeni dosya oluştur',
+    '500 TL masraf ekle müvekkil Hakan',
+    'müvekkilin kalan borcu ne kadar',
+    'müvekkil görüşmesi için yarın 10:00 randevu ekle'
+  ])
+    assert.equal(yeniMuvekkilIstegiMi(m), false, m)
 })
