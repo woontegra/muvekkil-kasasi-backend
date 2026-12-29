@@ -9,6 +9,7 @@ import {
   adminReddetAsistanPaketTalebi
 } from '../asistan/asistanKredi.service.js'
 import { adminAsistanKullanimOzeti } from './adminAsistanKullanim.service.js'
+import { adminAsistanOnaylari } from './adminAsistanOnay.service.js'
 import { z } from 'zod'
 import { serializeTenant } from '../auth/auth.service.js'
 import { requireAdminAuth } from '../middleware/requireAdminAuth.js'
@@ -480,6 +481,19 @@ adminRouter.get(
   platformStaff,
   asyncHandler(async (_req, res) => {
     res.json({ ok: true, ...(await adminAsistanKullanimOzeti()) })
+  })
+)
+
+adminRouter.get(
+  '/asistan-onaylari',
+  requireAdminAuth,
+  platformStaff,
+  asyncHandler(async (req, res) => {
+    const islem = req.query.islem === 'ONAY' || req.query.islem === 'KAPATMA' ? req.query.islem : undefined
+    const arama = typeof req.query.arama === 'string' ? req.query.arama.slice(0, 100) : undefined
+    const limit = Math.min(100, Math.max(1, Math.trunc(Number(req.query.limit)) || 25))
+    const offset = Math.max(0, Math.trunc(Number(req.query.offset)) || 0)
+    res.json({ ok: true, ...(await adminAsistanOnaylari({ islem, arama, limit, offset })) })
   })
 )
 

@@ -97,12 +97,24 @@ export async function asistanAyarla(tenantId: string, userId: string, role: User
   if (role !== UserRole.BURO_SAHIBI) {
     throw new AppError(403, 'Asistanı yalnız büro sahibi açıp kapatabilir.', 'FORBIDDEN')
   }
+  // Onay anındaki kimlik kaydın içine de yazılır: büro/kullanıcı silinse bile kimin onayladığı belli kalır.
+  const kisi = await prisma.user.findFirst({
+    where: { id: userId, tenantId },
+    select: { adSoyad: true, kullaniciAdi: true, eposta: true, tenant: { select: { buroAdi: true, musteriNo: true } } }
+  })
+  const kimlik = {
+    buroAdi: kisi?.tenant.buroAdi ?? null,
+    musteriNo: kisi?.tenant.musteriNo ?? null,
+    adSoyad: kisi?.adSoyad ?? null,
+    kullaniciAdi: kisi?.kullaniciAdi ?? null,
+    eposta: kisi?.eposta ?? null
+  }
   await writeAuditLog({
     tenantId,
     userId,
     action: aktif ? AKSIYON_AC : AKSIYON_KAPA,
     entityType: 'ASISTAN',
-    meta: aktif ? { kvkkMetni: ASISTAN_KVKK_METNI, metinSurum: ASISTAN_METIN_SURUM } : null,
+    meta: aktif ? { ...kimlik, kvkkMetni: ASISTAN_KVKK_METNI, metinSurum: ASISTAN_METIN_SURUM } : kimlik,
     ipAddress: req.ip ?? null,
     userAgent: req.header('user-agent') ?? null
   })
