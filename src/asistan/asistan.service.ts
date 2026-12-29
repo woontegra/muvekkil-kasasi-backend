@@ -19,6 +19,7 @@ import { writeAuditLog } from '../audit/audit.service.js'
 import { claudeCagir, type ClaudeContent, type ClaudeMessage, type ClaudeTool } from './asistanClaude.js'
 import { createMuvekkilBodySchema } from '../muvekkil/muvekkil.schemas.js'
 import { Maske } from './asistanMaske.js'
+import { gonderilenKopya, gonderimKaydet } from './asistanGonderim.service.js'
 import { createMuvekkil } from '../muvekkil/muvekkil.service.js'
 import { createDosyaBodySchema } from '../dosya/dosya.schemas.js'
 import { createDosya, listDosyalarForMuvekkil } from '../dosya/dosya.service.js'
@@ -49,14 +50,14 @@ const AKSIYON_KAPA = 'ASISTAN_KAPATILDI'
 const AKSIYON_KOMUT = 'ASISTAN_KOMUT'
 
 /** Bilgilendirme metni esaslı değişince artırılır; büro sahibi yeni metni onaylamadan asistan çalışmaz. */
-export const ASISTAN_METIN_SURUM = 2
+export const ASISTAN_METIN_SURUM = 3
 
 export const ASISTAN_KVKK_METNI =
   'Kasa Asistanı isteğe bağlıdır. Komutlarınız ve son mesajlarınız, işlenmek üzere yurt dışındaki yapay zekâ sağlayıcısına (Anthropic, ABD) gönderilir. ' +
   'Göndermeden önce program; kayıtlı müvekkil adlarını, telefon, TC kimlik no, IBAN, e-posta, adres, dosya no ve dosya konusunu geçici kodlarla değiştirir. Tutar, tarih, taksit ve borç bilgileri bu kodlarla birlikte gönderilir. ' +
   'Program kayıtlı olmayan bir adı her zaman tanıyamayabilir. Bu nedenle komutlara müvekkil ve üçüncü kişilere ait gereksiz kişisel veri, sağlık veya ceza bilgisi yazmamak ve gerekenleri maskelemek zorunludur; bu yükümlülük büronuza aittir. ' +
   'Belge yalnızca ofis gideri (market, kırtasiye, fatura gibi) için yüklenebilir ve belgenin tamamı maskelenmeden gönderilir. Dekont, harç makbuzu, dava evrakı ve müvekkil verisi içeren belge yüklemeyin. ' +
-  'Komut metnini ve belgeleri biz saklamayız. Sağlayıcı kural olarak 30 gün içinde siler, istisnai hâllerde daha uzun saklayabilir; yapay zekâ eğitiminde kullanmaz. ' +
+  'Yapay zekâya ne gönderildiğini gösterebilmek için komutların yalnızca maskelenmiş hali, asistan yazışması ve gönderilen dosya özetleriyle birlikte programda 1 yıl saklanır; belgeler saklanmaz. Sağlayıcı kural olarak 30 gün içinde siler, istisnai hâllerde daha uzun saklayabilir; yapay zekâ eğitiminde kullanmaz. ' +
   'Sesli komutta konuşmanız, tarayıcınızın veya telefonunuzun ses tanıma hizmeti (Google, Apple gibi) tarafından maskelenmeden yazıya çevrilebilir. ' +
   'Müvekkillerinizin ve üçüncü kişilerin verileri bakımından veri sorumlusu büronuzdur. ' +
   'Asistanı açarak bu bilgilendirmeyi okuduğunuzu ve kurallara uyacağınızı onaylarsınız. Büro sahibi asistanı dilediği zaman kapatabilir.'
@@ -860,8 +861,11 @@ export async function asistanOnizle(args: {
 
   // Kredi yalnız yapay zekâ en az bir kez cevap verdiyse düşer (bağlantı hatasında düşmez).
   let cevapAlindi = false
+  // Yapay zekâya son giden isteğin kopyası (her istek öncekileri de içerir); denetim kaydına yazılır.
+  let gonderilen: unknown = null
   const sonuc = await (async (): Promise<{ cevap: string; plan: { id: string; adimlar: PlanGorunum[] } | null }> => {
   for (let tur = 0; tur < 6; tur++) {
+    gonderilen = gonderilenKopya(messages)
     const r = await claudeCagir({ system: sistem, messages, tools: araclarListesi })
     cevapAlindi = true
     const metin = maske.ac(r.content
@@ -912,6 +916,23 @@ export async function asistanOnizle(args: {
   }
   return { cevap: 'Bu isteği tamamlayamadım. Lütfen daha kısa adımlarla tekrar deneyin.', plan: null }
   })().finally(async () => {
+    if (gonderilen) {
+      try {
+        const kisi = await prisma.user.findFirst({ where: { id: args.userId, tenantId: args.tenantId }, select: { adSoyad: true } })
+        await gonderimKaydet({
+          tenantId: args.tenantId,
+          userId: args.userId,
+          adSoyad: kisi?.adSoyad ?? null,
+          komut: maskeli.metin,
+          icerik: gonderilen,
+          kalemler: guvenliKalemler,
+          belge: Boolean(args.ek),
+          kaynak: args.kaynak
+        })
+      } catch (e) {
+        console.error('[asistan] gönderim kaydı yazılamadı', e instanceof Error ? e.message : e)
+      }
+    }
     if (!cevapAlindi) return
     try {
       await asistanKrediDus({

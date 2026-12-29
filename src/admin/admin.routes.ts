@@ -10,6 +10,7 @@ import {
 } from '../asistan/asistanKredi.service.js'
 import { adminAsistanKullanimOzeti } from './adminAsistanKullanim.service.js'
 import { adminAsistanOnaylari } from './adminAsistanOnay.service.js'
+import { adminGonderimListesi } from '../asistan/asistanGonderim.service.js'
 import { z } from 'zod'
 import { serializeTenant } from '../auth/auth.service.js'
 import { requireAdminAuth } from '../middleware/requireAdminAuth.js'
@@ -494,6 +495,17 @@ adminRouter.get(
     const limit = Math.min(100, Math.max(1, Math.trunc(Number(req.query.limit)) || 25))
     const offset = Math.max(0, Math.trunc(Number(req.query.offset)) || 0)
     res.json({ ok: true, ...(await adminAsistanOnaylari({ islem, arama, limit, offset })) })
+  })
+)
+
+adminRouter.get(
+  '/asistan-gonderimleri',
+  requireAdminAuth,
+  platformStaff,
+  asyncHandler(async (req, res) => {
+    const limit = Math.min(100, Math.max(1, Math.trunc(Number(req.query.limit)) || 25))
+    const offset = Math.max(0, Math.trunc(Number(req.query.offset)) || 0)
+    res.json({ ok: true, ...(await adminGonderimListesi({ limit, offset })) })
   })
 )
 

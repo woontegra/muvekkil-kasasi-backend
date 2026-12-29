@@ -5,6 +5,7 @@ import { requireAuth } from '../middleware/requireAuth.js'
 import { asistanYapilandirildiMi } from './asistanClaude.js'
 import { asistanAyarla, asistanDurum, asistanOnizle, asistanUygula } from './asistan.service.js'
 import { asistanKrediOzet, createAsistanPaketTalebi, listAsistanPaketTalepleri } from './asistanKredi.service.js'
+import { gonderimListesi } from './asistanGonderim.service.js'
 import { AppError } from '../middleware/errorHandler.js'
 
 export const asistanRouter = Router()
@@ -75,6 +76,18 @@ asistanRouter.post(
     const { planId } = z.object({ planId: z.string().uuid() }).parse(req.body)
     const r = await asistanUygula({ tenantId: req.auth!.tenantId, userId: req.auth!.sub, role: req.auth!.role, planId, req })
     res.json({ ok: true, ...r })
+  })
+)
+
+/** Yapay zekâya gönderilenler: büro sahibi hepsini, diğer roller yalnız kendisininkini görür. */
+asistanRouter.get(
+  '/gonderilenler',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const limit = Math.min(100, Math.max(1, Math.trunc(Number(req.query.limit)) || 25))
+    const offset = Math.max(0, Math.trunc(Number(req.query.offset)) || 0)
+    const { tenantId, sub, role } = req.auth!
+    res.json({ ok: true, hepsi: role === 'BURO_SAHIBI', ...(await gonderimListesi({ tenantId, userId: sub, role, limit, offset })) })
   })
 )
 
