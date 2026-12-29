@@ -48,7 +48,9 @@ const onizleSchema = z.object({
       mediaType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']),
       veri: z.string().min(16).max(8_000_000).regex(/^[A-Za-z0-9+/=]+$/, 'Geçersiz belge verisi.')
     })
-    .nullish()
+    .nullish(),
+  /** Kullanıcı "yalnızca ofis gideri, müvekkil verisi yok" kutusunu işaretledi. */
+  belgeOnay: z.boolean().default(false)
 })
 
 asistanRouter.post(
